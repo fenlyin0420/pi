@@ -37,8 +37,11 @@ import { TaskbarBadge } from "./taskbar.ts";
 import { createMainWindow } from "./window.ts";
 
 const platform = process.platform as Platform;
-/** 应用身份：与 electron-builder.yml 的 appId 一致（快捷方式、任务栏分组、通知身份都用它）。 */
-const AUMID = "dev.fenlyin.pi-desktop";
+// 应用身份：发布版与 electron-builder.yml 的 appId 一致（快捷方式、任务栏分组、通知身份都用它）。
+// 开发时必须换成 `.dev` 后缀：开发进程是 electron.exe，Windows 按 exe 的 FileDescription 给这个身份
+// 自动建一份 `Electron.lnk` 开始菜单快捷方式；身份与发布版相同时，任务栏按钮会取那份快捷方式的名字和
+// electron.exe 的 Electron 图标，窗口自己设的图标就再也显示不出来，怎么重建图标都不变。
+const AUMID = app.isPackaged ? "dev.fenlyin.pi-desktop" : "dev.fenlyin.pi-desktop.dev";
 
 // 特权 scheme 只认启动前声明的：这一行必须在 app ready 之前跑完。
 registerArtifactScheme();
