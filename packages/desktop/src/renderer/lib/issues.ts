@@ -42,11 +42,6 @@ export function issueCounts(issues: readonly IssueSummary[]): Record<IssueFilter
 	return { active, review, closed };
 }
 
-/** 侧栏徽标：还没关闭的条数。 */
-export function openIssueCount(issues: readonly IssueSummary[]): number {
-	return issues.filter((issue) => issue.status !== "closed").length;
-}
-
 /** 复选框能不能改：open 与 review 可以勾上入队，queued 可以取消，closed 与 running 不行。 */
 export function queueToggleable(status: IssueStatus): boolean {
 	return status === "open" || status === "review" || status === "queued";

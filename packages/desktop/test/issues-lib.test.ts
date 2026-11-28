@@ -1,4 +1,4 @@
-// 渲染侧 issue 逻辑的单元测试：按 workspace 过滤、三档归类、侧栏条数。
+// 渲染侧 issue 逻辑的单元测试：按 workspace 过滤、三档归类、入队语义。
 
 import { describe, expect, it } from "vitest";
 import {
@@ -6,7 +6,6 @@ import {
 	isQueued,
 	issueCounts,
 	issuesOf,
-	openIssueCount,
 	queueSelection,
 	queueToggleable,
 	statusLabel,
@@ -50,10 +49,9 @@ describe("issue list logic", () => {
 		expect(filterIssues(scoped, "closed").map((entry) => entry.number)).toEqual([3]);
 	});
 
-	it("计数与列表一致，侧栏徽标只数没关闭的", () => {
+	it("计数与列表一致", () => {
 		const scoped = issuesOf(ALL, "/w", "linux");
 		expect(issueCounts(scoped)).toEqual({ active: 2, review: 1, closed: 1 });
-		expect(openIssueCount(scoped)).toBe(3);
 	});
 
 	it("状态文案覆盖每一个值", () => {

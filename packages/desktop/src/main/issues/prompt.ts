@@ -1,4 +1,4 @@
-// 一次运行发给线程会话的提示：issue 正文 + 上次运行之后用户补充的内容 + 交卷规则。
+// 一次运行发给线程会话的提示：编号、标题和正文 + 上次运行之后用户补充的内容 + 交卷规则。
 
 import type { IssueRecord } from "./store.ts";
 
@@ -6,8 +6,8 @@ import type { IssueRecord } from "./store.ts";
 const RECENT_COMMENT_LIMIT = 20;
 
 /**
- * 组装首轮/续跑提示。复用线程会话时发的是“补了什么”，不重放整条 issue：
- * 会话里已经有正文那一轮，再贴一遍只是烧上下文。
+ * 组装首轮/续跑提示。每一轮都带上编号、标题和正文：提示要自洽，不能指望会话里还留着正文那一轮。
+ * 评论只补上次运行之后用户写的那几条，历史在 issue 面板里看，不必每轮灌进上下文。
  */
 export function runPrompt(issue: IssueRecord): string {
 	const since = issue.lastRunAt ?? 0;

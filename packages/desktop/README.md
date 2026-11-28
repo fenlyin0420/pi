@@ -97,7 +97,7 @@ Electron 桌面端：main 进程持有 pi 会话，renderer 只通过 IPC 契约
   走 pi-ask 的 started/submit 契约。包名换过一次（上游 `@eko24ive/pi-ask`，分叉 `@fenlyin/pi-ask`），
   两个前缀的通道都订：装的是哪一份都问得出来，回话用发起这次提问的那个前缀。
 - **设置页**：外观（主题/字号/密度/显示项）、当前 agent 状态、会话信息，改动即时生效。
-- **Issues**：侧栏一行 Issues、标题栏一颗图标、命令面板一项（`Ctrl/⌘+Shift+I` 也可开关）。
+- **Issues**：标题栏一颗图标、命令面板一项，`Ctrl/⌘+Shift+I` 随时开关（Esc 收起）。
   issue 区是主栏里的独立面：左边列表（Active / Review / Closed 三档）、右边标题、正文、评论与动作；
   动作只在这里，对话区只在线程会话顶部留一条指回去的窄条。
 
