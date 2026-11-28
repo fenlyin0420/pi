@@ -4,7 +4,7 @@
 
 Add-Type -AssemblyName System.Drawing
 
-$Paper = '#ede4cf'
+$Paper = '#ffffff'
 $Ink = '#1c1b18'
 $GlyphRatio = 0.62
 $RadiusRatio = 0.22
