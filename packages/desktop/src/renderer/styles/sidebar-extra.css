@@ -217,6 +217,18 @@ hr.sidebar-resize-handle {
 	color: var(--ds-text-muted);
 }
 
+/*
+  侧栏里的加载圈比别处慢，实色弧占 2/3。边框只能给出 1/4、1/2、3/4 这几档，所以用
+  conic 渐变画弧、径向渐变挖空中间；弧随元素一起转，转一圈 1.4s，不抢眼。
+*/
+.sidebar .running-status .spinner {
+	border: 0;
+	background: conic-gradient(var(--ds-text-secondary) 0 240deg, var(--ds-border-strong) 240deg);
+	-webkit-mask-image: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+	mask-image: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+	animation-duration: 1400ms;
+}
+
 /* 没有动画时：环本身仍然是个缺口，标题停住不动，只靠渐隐和 tooltip 看全。 */
 @media (prefers-reduced-motion: reduce) {
 	.sidebar .running-status .spinner {
