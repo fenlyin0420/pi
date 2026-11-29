@@ -239,6 +239,27 @@ export type AgentView = {
 	queued: QueuedMessages;
 };
 
+/** MCP 服务器的连接状态，与 `pi mcp list` 的 state 同一套取值。 */
+export type McpServerState =
+	| "connected"
+	| "connecting"
+	| "starting"
+	| "disconnected"
+	| "needs-auth"
+	| "failed"
+	| "closed"
+	| "disabled";
+
+/** 一个 MCP 服务器在 /mcp 里的一行：名字、开关与连接状态，开关写进项目级 mcp.json。 */
+export type McpServerView = {
+	name: string;
+	enabled: boolean;
+	/** 会话里那个 MCP 扩展报上来的状态；没有会话报过就是 connecting。 */
+	state: McpServerState;
+	/** 连不上时的一行原因，其余为 null。 */
+	error: string | null;
+};
+
 export type ModelView = {
 	key: string;
 	provider: string;
@@ -305,6 +326,13 @@ export type DesktopCommand =
 	| { type: "openIssueThread"; id: string }
 	| { type: "runIssues"; action: "start" | "pause" | "stop" }
 	| { type: "listModels" }
+	/** 当前 workspace 的 MCP 清单；结果走 mcps 事件。 */
+	| { type: "listMcps" }
+	/**
+	 * 开关一个 MCP 服务器：写进当前 workspace 的项目级 `.pi/mcp.json`（覆盖全局同名条目），
+	 * 还没开始聊的会话就地重载，跑着的和有历史记录的会话保持原样。
+	 */
+	| { type: "setMcpEnabled"; name: string; enabled: boolean }
 	/** 项目内文件搜索，给 composer 的 @ 引用补全用。 */
 	| { type: "searchFiles"; requestId: number; query: string }
 	/** 回答一次 ask_user；flowId 取自收到的 ask 事件。 */
@@ -397,6 +425,8 @@ export type DesktopEvent =
 	| { type: "transcript"; sessionId: string; items: TranscriptItem[] }
 	/** 模型选择列表，按需重发，不跟每次状态快照走。 */
 	| { type: "models"; models: ModelView[] }
+	/** 当前 workspace 的 MCP 清单：点开 /mcp、拨开关、连接状态变化时都重发。 */
+	| { type: "mcps"; servers: McpServerView[] }
 	/** @ 引用补全的结果，requestId 对应发起的那次搜索。 */
 	| { type: "files"; requestId: number; files: string[] }
 	/** 原生菜单触发的动作，renderer 转成对应命令。 */

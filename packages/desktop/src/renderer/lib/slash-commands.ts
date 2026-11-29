@@ -1,7 +1,14 @@
 // 斜杠命令表：命令名、说明，以及执行时交给 Composer 去做的动作。
 
 /** 命令的动作只是意图名，真正的回调由 Composer 持有，命令表保持纯数据。 */
-export type SlashAction = "newSession" | "openModel" | "openThinking" | "openSettings" | "abort" | "clearDraft";
+export type SlashAction =
+	| "newSession"
+	| "openModel"
+	| "openThinking"
+	| "openMcp"
+	| "openSettings"
+	| "abort"
+	| "clearDraft";
 
 export type SlashCommand = {
 	/** 命令名，不带斜杠；也用作列表的 key。 */
@@ -24,6 +31,7 @@ const SLASH_COMMANDS: readonly SlashCommand[] = [
 		runningOnly: false,
 		action: "openThinking",
 	},
+	{ id: "mcp", label: "/mcp", description: "Manage MCP servers", runningOnly: false, action: "openMcp" },
 	{ id: "settings", label: "/settings", description: "Open settings", runningOnly: false, action: "openSettings" },
 	{ id: "stop", label: "/stop", description: "Stop the current run", runningOnly: true, action: "abort" },
 	{ id: "clear", label: "/clear", description: "Clear the draft", runningOnly: false, action: "clearDraft" },

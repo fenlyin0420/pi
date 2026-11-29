@@ -158,6 +158,68 @@
   text-align: center;
 }
 
+/*
+  /mcp: one monospace row per MCP server, name on the left and the enable
+  switch pinned to the right. Same dialog shell as the ⌘K spotlight.
+*/
+.mcp-list {
+  margin: 0;
+  list-style: none;
+}
+
+.mcp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md-plus);
+  color: var(--ds-text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  line-height: var(--leading-compact);
+}
+
+.mcp-row:hover {
+  background: var(--ds-bg-hover);
+}
+
+/* green when connected, red when the connect failed, amber when a sign-in is needed, gray otherwise */
+.mcp-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcp-status {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-full);
+  background: var(--ds-text-muted);
+}
+
+.mcp-status.is-connected {
+  background: var(--ds-success);
+}
+
+.mcp-status.is-failed {
+  background: var(--ds-error);
+}
+
+.mcp-status.is-needs-auth {
+  background: var(--ds-warning);
+}
+
+.mcp-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Row anchor flash after arriving from a global-search settings hit. */
 .settings-anchor-flash {
   border-radius: var(--radius-md);

@@ -62,6 +62,7 @@ type ComposerProps = {
 	onSetModel: (model: string) => void;
 	onSetThinkingLevel: (level: ThinkingLevel) => void;
 	onRequestModels: () => void;
+	onOpenMcp: () => void;
 	onOpenSettings: () => void;
 	onNewSession: () => void;
 	onSelectWorkspace: (path: string) => void;
@@ -112,6 +113,7 @@ export function Composer({
 	onSetModel,
 	onSetThinkingLevel,
 	onRequestModels,
+	onOpenMcp,
 	onOpenSettings,
 	onNewSession,
 	onSelectWorkspace,
@@ -222,6 +224,9 @@ export function Composer({
 				return;
 			case "openThinking":
 				openThinkingPicker(shellRef.current);
+				return;
+			case "openMcp":
+				onOpenMcp();
 				return;
 			case "openSettings":
 				onOpenSettings();

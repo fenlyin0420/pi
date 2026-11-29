@@ -7,6 +7,7 @@ import type {
 	DesktopEvent,
 	DesktopState,
 	IssueDetail,
+	McpServerView,
 	MenuAction,
 	ModelView,
 	TranscriptItem,
@@ -23,6 +24,8 @@ export type PendingAsk = { sessionId: string; request: AskRequest };
 export type AppState = {
 	desktop: DesktopState | null;
 	models: ModelView[];
+	/** 当前 workspace 的 MCP 清单；点开 /mcp 与拨开关时由 main 重发。 */
+	mcps: McpServerView[];
 	maximized: boolean;
 	toasts: Toast[];
 	/** 原生菜单动作；seq 递增，便于同一动作连续触发。 */
@@ -40,6 +43,7 @@ export type AppState = {
 export const INITIAL_STATE: AppState = {
 	desktop: null,
 	models: [],
+	mcps: [],
 	maximized: false,
 	toasts: [],
 	menu: null,
@@ -67,6 +71,8 @@ export function reduceEvent(state: AppState, event: DesktopEvent): AppState {
 		}
 		case "models":
 			return { ...state, models: event.models };
+		case "mcps":
+			return { ...state, mcps: event.servers };
 		case "window":
 			return { ...state, maximized: event.maximized };
 		case "menu":

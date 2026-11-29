@@ -5,10 +5,12 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
+	builtInExtensions,
 	createAgentSessionFromServices,
 	createAgentSessionServices,
 	createEventBus,
 	getAgentDir,
+	MCP_SERVERS_CHANNEL,
 	ModelRuntime,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
@@ -39,6 +41,7 @@ import { folderName, samePath } from "../shared/paths.ts";
 import { artifactKey, clearArtifacts, putArtifact } from "./artifacts.ts";
 import { flowIdOf, PI_ASK_NAMESPACES, piAskChannels, toAskRequest, toCancelPayload, toSubmitPayload } from "./ask.ts";
 import { createImmersiveExtension } from "./immersive.ts";
+import { type McpServerStateEntry, mcpStateRank, toMcpServerStates } from "./mcp-state.ts";
 import { imageViewOf } from "./message-images.ts";
 import type { SessionNotice } from "./notify-policy.ts";
 import { idleSteps, type RunSteps, stepActivity, thinkingSteps, toolEnded, toolStarted } from "./run-activity.ts";
@@ -78,6 +81,8 @@ export type HostDeps = {
 	sessionRemoved?(sessionId: string): void;
 	/** 一轮跑完或有提问在等人回答：桌面端据此响铃并弹右下角卡片（实现放在 index）。 */
 	notifyUser?(notice: SessionNotice): void;
+	/** MCP 状态变了（某个 server 连上、掉了、开了或关了）：渲染端那份清单要重发。 */
+	mcpChanged?(): void;
 };
 
 /** 扩展与宿主共用的那种事件总线；每个会话一条，提问和答案都落在发起它的那条上。 */
@@ -102,6 +107,8 @@ type LiveSession = {
 	steps: RunSteps;
 	/** 已提交、还没送达模型的消息，来自 queue_update；界面靠它显形。 */
 	queued: { steering: string[]; followUp: string[] };
+	/** MCP 扩展在会话总线上推来的每台 server 的状态。 */
+	mcpStates: Map<string, McpServerStateEntry>;
 	unsubscribe: () => void;
 };
 
@@ -281,6 +288,36 @@ export class SessionHost {
 		this.deps.emit({ type: "models", models: buildModelViews(runtime, provider) });
 	}
 
+	/**
+	 * 这个 workspace 里各会话报上来的 MCP 状态，按 server 名字合并：同一个 server 在几个会话里
+	 * 各有一条连接，能连上的优先，其次是需要人处理的。
+	 */
+	mcpServerStates(workspace: string): ReadonlyMap<string, McpServerStateEntry> {
+		const merged = new Map<string, McpServerStateEntry>();
+		for (const live of this.live.values()) {
+			if (!samePath(live.cwd, workspace, this.deps.platform)) continue;
+			for (const [name, entry] of live.mcpStates) {
+				const current = merged.get(name);
+				if (!current || mcpStateRank(entry.state) < mcpStateRank(current.state)) merged.set(name, entry);
+			}
+		}
+		return merged;
+	}
+
+	/**
+	 * MCP 配置变了：这个 workspace 里还没开始聊的会话就地重载，扩展重启、MCP 重读配置。
+	 * 正在跑的会话等它跑完，已经有历史记录的会话保持自己那份配置——重载会把它们正在用的
+	 * 扩展和工具集重建一遍，那不该由一次开关决定。
+	 */
+	async reloadFreshSessions(workspace: string): Promise<void> {
+		for (const live of this.live.values()) {
+			if (!samePath(live.cwd, workspace, this.deps.platform)) continue;
+			if (live.status === "running" || live.agent.isStreaming || live.agent.isCompacting) continue;
+			if (live.agent.messages.length > 0) continue;
+			await live.agent.reload();
+		}
+	}
+
 	/** 用户消息里的第 index 张图片，答内置查看器：粘贴进来的图没有磁盘路径，只能从消息块里取。 */
 	messageImage(sessionId: string, messageIndex: number, imageIndex: number): ImageView | null {
 		const message = this.live.get(sessionId)?.agent.messages[messageIndex];
@@ -429,6 +466,15 @@ export class SessionHost {
 		// 每个会话一条自己的总线：pi-ask 的提问和答案都落在发起它的那条上。
 		// 共用一条就分不出哪个会话在问，后一个问题会把前一个盖掉。
 		const bus = createEventBus();
+		// MCP 扩展在会话总线上推全量状态，第一份在 session_start 就发：先订上，否则第一份就错过了。
+		const mcpStates = new Map<string, McpServerStateEntry>();
+		bus.on(MCP_SERVERS_CHANNEL, (data) => {
+			const next = toMcpServerStates(data);
+			if (!next) return;
+			mcpStates.clear();
+			for (const [name, entry] of next) mcpStates.set(name, entry);
+			this.deps.mcpChanged?.();
+		});
 		// 内联扩展在建会话时就装好，而它读取的会话 id 此时还没有：工厂闭包读这个壳，
 		// 真正调用发生在新一轮开始时（那时 id 已经填好）。
 		const identity: { sessionId: string | null } = { sessionId: null };
@@ -436,7 +482,9 @@ export class SessionHost {
 			cwd: workspace,
 			resourceLoaderOptions: {
 				eventBus: bus,
+				// 内置扩展要宿主自己装（CLI 也是这么做的）：MCP、codemode、tool-search 都靠它们。
 				extensionFactories: [
+					...builtInExtensions,
 					createImmersiveExtension(() => identity.sessionId !== null && this.immersive.has(identity.sessionId)),
 				],
 			},
@@ -472,10 +520,13 @@ export class SessionHost {
 			partial: null,
 			steps: idleSteps,
 			queued: { steering: [], followUp: [] },
+			mcpStates,
 			unsubscribe: () => {},
 		};
 		live.unsubscribe = session.subscribe((event) => this.onSessionEvent(live, event));
 		this.live.set(live.id, live);
+		// 建会话时那份快照比 live 登记早到，这里补一帧：清单里现在有这条会话的状态了。
+		this.deps.mcpChanged?.();
 		return live;
 	}
 

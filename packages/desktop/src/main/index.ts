@@ -1,6 +1,7 @@
 // Electron 入口：单实例守卫，拿到锁的实例装配设置、主题、会话中枢、窗口与菜单，并把 IPC 两个方向接起来。
 
 import { join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import type {
 	DesktopCommand,
@@ -29,6 +30,7 @@ import { installWindowsNotificationIdentity } from "./identity.ts";
 import { savePastedImage } from "./issue-image-paste.ts";
 import { readIssueImage } from "./issue-images.ts";
 import { IssuesService } from "./issues/service.ts";
+import { listMcpServers, setMcpServerEnabled } from "./mcp-servers.ts";
 import { installMenu } from "./menu.ts";
 import { NotificationHost } from "./notifications.ts";
 import { SessionHost } from "./session-host.ts";
@@ -98,6 +100,13 @@ function boot(): void {
 		return mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused();
 	}
 
+	/** 当前 workspace 的 MCP 清单：配置那一半来自 mcp.json，状态那一半来自会话里扩展推的快照。 */
+	function sendMcps(): void {
+		const workspace = host.getWorkspace();
+		const states = workspace === null ? new Map() : host.mcpServerStates(workspace);
+		send({ type: "mcps", servers: listMcpServers(getAgentDir(), workspace, states) });
+	}
+
 	const taskbar = new TaskbarBadge(() => mainWindow);
 
 	const host = new SessionHost(process.env.PI_DESKTOP_CWD ?? null, {
@@ -118,6 +127,8 @@ function boot(): void {
 			forIssue: (issueId) => issues?.toolsForIssue(issueId) ?? [],
 		},
 		sessionRemoved: (sessionId) => issues?.detachSession(sessionId),
+		// 某个 server 连上、掉了、开了或关了：/mcp 那份清单里的点跟着变，不必等用户再问一次。
+		mcpChanged: () => sendMcps(),
 		notifyUser: (notice) => {
 			notifier?.show(notice);
 			// 任务栏上的数字是“弹过通知但还没回来看”：窗口在前台且看的就是这条时不算。
@@ -201,6 +212,18 @@ function boot(): void {
 				case "listModels":
 					host.listModels();
 					return;
+				case "listMcps":
+					sendMcps();
+					return;
+				case "setMcpEnabled": {
+					const workspace = host.getWorkspace();
+					if (workspace === null) return;
+					setMcpServerEnabled(workspace, command.name, command.enabled);
+					// 新配置先落到还没聊过的会话上，再回一份新的清单：开关的勾状态就是文件里的 enabled。
+					await host.reloadFreshSessions(workspace);
+					sendMcps();
+					return;
+				}
 				default: {
 					// issue 命令由 issues 服务兜，剩下的一律交给宿主。
 					if (await issues?.handle(command)) return;

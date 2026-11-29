@@ -9,6 +9,7 @@ import { Composer } from "./components/composer/Composer.tsx";
 import { DiffPanel } from "./components/diff/DiffPanel.tsx";
 import { IssueStrip } from "./components/issues/IssueStrip.tsx";
 import { IssuesPage } from "./components/issues/IssuesPage.tsx";
+import { McpModal } from "./components/mcp/McpModal.tsx";
 import { SettingsPage } from "./components/settings/SettingsPage.tsx";
 import { Sidebar } from "./components/sidebar/Sidebar.tsx";
 import { Titlebar } from "./components/Titlebar.tsx";
@@ -27,6 +28,8 @@ export function App() {
 	const desktop = state.desktop;
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [paletteOpen, setPaletteOpen] = useState(false);
+	/** /mcp：顶在窗口上方的模态；打开时才去 main 取当前 workspace 的清单。 */
+	const [mcpOpen, setMcpOpen] = useState(false);
 	/** issue 动作区是主栏的另一个 surface：开着时对话区让位，侧栏和标题栏不动。 */
 	const [issuesOpen, setIssuesOpen] = useState(false);
 	/** 右栏打开的 diff：点轮末卡片时把那一轮的文件和选中的文件一起放进来。 */
@@ -59,6 +62,12 @@ export function App() {
 	 * 再点 A 不会发出新 id，也就没有状态变化，那样点会话永远回不了对话。
 	 */
 	const showConversation = useCallback(() => setIssuesOpen(false), []);
+
+	/** /mcp 打开时才去 main 取清单：清单跟着当前 workspace 变，缓存在界面里会过期。 */
+	const openMcp = useCallback(() => {
+		setMcpOpen(true);
+		send({ type: "listMcps" });
+	}, [send]);
 
 	const activeSessionId = desktop?.activeSessionId ?? null;
 	const immersive = activeSessionId !== null && (settings?.immersiveSessions.includes(activeSessionId) ?? false);
@@ -117,6 +126,7 @@ export function App() {
 			if (!meta) {
 				if (event.key === "Escape") {
 					setPaletteOpen(false);
+					setMcpOpen(false);
 					setDiff(null);
 					setIssuesOpen(false);
 				}
@@ -353,6 +363,7 @@ export function App() {
 													onSetModel={(model) => send({ type: "setModel", model })}
 													onSetThinkingLevel={(level) => send({ type: "setThinkingLevel", level })}
 													onRequestModels={() => send({ type: "listModels" })}
+													onOpenMcp={openMcp}
 													onOpenSettings={() => setSettingsOpen(true)}
 													onNewSession={() => send({ type: "newSession" })}
 													onSelectWorkspace={(path) => send({ type: "selectWorkspace", path })}
@@ -405,6 +416,12 @@ export function App() {
 						setPaletteOpen(false);
 						runMenuAction(action);
 					}}
+				/>
+				<McpModal
+					open={mcpOpen}
+					servers={state.mcps}
+					onToggle={(name, enabled) => send({ type: "setMcpEnabled", name, enabled })}
+					onClose={() => setMcpOpen(false)}
 				/>
 				<ToastHost toasts={state.toasts} onDismiss={dismissToast} />
 				{running ? <output className="sr-only">Agent is running</output> : null}
