@@ -1,0 +1,33 @@
+{
+	"name": "capture",
+	"version": "0.0.3",
+	"private": true,
+	"type": "module",
+	"description": "Local viewer for pi's captured LLM requests",
+	"scripts": {
+		"dev": "node scripts/dev.mjs",
+		"dev:server": "node src/server/main.ts",
+		"dev:web": "vite",
+		"build": "vite build",
+		"start": "node src/server/main.ts",
+		"check": "node ../../scripts/biome-check.mjs && tsc --noEmit",
+		"format": "node ../../scripts/biome-check.mjs --write",
+		"test": "node --test test/*.test.ts"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"dependencies": {
+		"highlight.js": "10.7.3",
+		"react": "19.3.0",
+		"react-dom": "19.3.0"
+	},
+	"devDependencies": {
+		"@types/node": "22.19.19",
+		"@types/react": "19.2.14",
+		"@types/react-dom": "19.2.3",
+		"@vitejs/plugin-react": "6.2.1",
+		"typescript": "5.9.3",
+		"vite": "8.3.6"
+	}
+}
