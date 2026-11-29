@@ -23,7 +23,7 @@ import {
 	type McpServerEntry,
 	updateMcpServerConfig,
 } from "../src/extensions/mcp/config.ts";
-import { MAX_SERVERS_SECTION_CHARS, renderServersSection } from "../src/extensions/mcp/index.ts";
+import { MAX_SERVERS_SECTION_CHARS, mcpServersState, renderServersSection } from "../src/extensions/mcp/index.ts";
 import {
 	createDefaultTransport,
 	McpOAuthCredentialStore,
@@ -811,6 +811,42 @@ for await (const line of createInterface({ input: process.stdin })) {
 		expect(connection.hasResources).toBe(true);
 		expect(methods).toEqual(["initialize", "tools/list"]);
 		await connection.close();
+	});
+});
+
+describe("MCP server state snapshot", () => {
+	it("reports disabled, starting, connected and failed servers with their tool counts", () => {
+		expect(
+			mcpServersState([
+				{ entry: { name: "parked", config: { enabled: false } } },
+				{ entry: { name: "idle", config: {} } },
+				{
+					entry: { name: "docs", config: {} },
+					connection: { state: "connected", tools: [{ name: "echo" }, { name: "search" }] },
+				},
+				{
+					entry: { name: "broken", config: {} },
+					connection: { state: "failed", error: "spawn pi-test-missing ENOENT\nstderr tail", tools: [] },
+				},
+			]),
+		).toEqual({
+			servers: [
+				{ name: "parked", enabled: false, state: "disabled", error: null, tools: 0 },
+				{ name: "idle", enabled: true, state: "starting", error: null, tools: 0 },
+				{ name: "docs", enabled: true, state: "connected", error: null, tools: 2 },
+				{ name: "broken", enabled: true, state: "failed", error: "spawn pi-test-missing ENOENT", tools: 0 },
+			],
+		});
+	});
+
+	it("keeps the reason a connection is down as a single line", () => {
+		const { servers } = mcpServersState([
+			{
+				entry: { name: "stdio", config: {} },
+				connection: { state: "disconnected", error: "Connection closed\nbye", tools: [] },
+			},
+		]);
+		expect(servers[0]?.error).toBe("Connection closed");
 	});
 });
 

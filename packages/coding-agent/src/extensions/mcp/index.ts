@@ -272,6 +272,48 @@ function describeTransport(entry: McpServerEntry): string {
 	return [config.command, ...(config.args ?? [])].join(" ");
 }
 
+/**
+ * Channel on the session's event bus carrying the state of every MCP server: a full snapshot after
+ * each change (config loaded, a connection opened, failed, or went away, a server enabled or
+ * disabled). Hosts that show MCP state subscribe instead of polling.
+ */
+export const MCP_SERVERS_CHANNEL = "builtin:mcp:servers";
+
+/** One server's state, in the same terms `pi mcp list --json` reports. */
+export type McpServerStateListing = {
+	name: string;
+	enabled: boolean;
+	/** `disabled` when not enabled; `starting` before the connection exists. */
+	state: McpServerConnection["state"] | "starting" | "disabled";
+	/** First line of the reason the connection is not up, when there is one. */
+	error: string | null;
+	tools: number;
+};
+
+/** The snapshot published on {@link MCP_SERVERS_CHANNEL}. */
+export type McpServersStateEvent = { servers: McpServerStateListing[] };
+
+/** A server's `/mcp` state. Pure, so a host or a test can build the snapshot without connections. */
+export function mcpServersState(
+	servers: readonly {
+		entry: { name: string; config: { enabled?: boolean } };
+		connection?: { state: McpServerConnection["state"]; error?: string; tools: readonly unknown[] };
+	}[],
+): McpServersStateEvent {
+	return {
+		servers: servers.map(({ entry, connection }) => {
+			const enabled = entry.config.enabled !== false;
+			return {
+				name: entry.name,
+				enabled,
+				state: enabled ? (connection?.state ?? "starting") : "disabled",
+				error: enabled && connection?.error ? firstLine(connection.error) : null,
+				tools: connection?.tools.length ?? 0,
+			};
+		}),
+	};
+}
+
 const MCP_USAGE = "Usage: /mcp, /mcp login [server], /mcp logout [server], /mcp reconnect [server]";
 
 export function createMcpExtension(options: McpExtensionOptions = {}): ExtensionFactory {
@@ -328,6 +370,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const listeners = new Set<() => void>();
 		const emitChange = () => {
 			for (const listener of listeners) listener();
+			// Hosts outside this extension (a desktop app, say) see the same state the manager shows. A
+			// disposed session invalidates this ctx without a shutdown event, so publishing then throws;
+			// there is no one left to read it.
+			try {
+				pi.events.emit(MCP_SERVERS_CHANNEL, mcpServersState(servers));
+			} catch {}
 		};
 		const subscribe = (listener: () => void) => {
 			listeners.add(listener);
