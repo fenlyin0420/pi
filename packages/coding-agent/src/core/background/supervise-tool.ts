@@ -1,5 +1,5 @@
 /**
- * Wraps a tool so the supervisor can suspend it into a background job instead of blocking the agent
+ * Wraps a tool so the supervisor can suspend it into a background task instead of blocking the agent
  * loop until it finishes.
  */
 

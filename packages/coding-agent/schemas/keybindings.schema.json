@@ -259,6 +259,22 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Restore queued messages"
     },
+    "app.background.open": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Open the background task list"
+    },
+    "app.background.next": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Task view: next background task"
+    },
+    "app.background.previous": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Task view: previous background task"
+    },
+    "app.background.stop": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Task view: stop the shown background task"
+    },
     "app.clipboard.pasteImage": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Paste files on macOS, images, or text from clipboard"

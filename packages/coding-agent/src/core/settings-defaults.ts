@@ -66,7 +66,7 @@ export const SETTINGS_DEFAULTS = {
 		enabled: true,
 		softDeadlineMs: 120_000,
 		maxWallMs: 2_700_000,
-		maxJobs: 8,
+		maxTasks: 8,
 	},
 	cacheWarming: "idle",
 	tuiMode: "fullscreen",

@@ -68,6 +68,17 @@ import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
+import {
+	type BackgroundEvent,
+	type BackgroundTask,
+	type BackgroundTaskDetail,
+	backgroundSettledNotice,
+	createBackgroundToolDefinition,
+	DEFAULT_TOOL_SUPERVISION_LIMITS,
+	superviseTool,
+	ToolSupervisor,
+	unwrapSupervisedTool,
+} from "./background/index.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { generateBugReportSummary } from "./bug-report.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
@@ -154,15 +165,6 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 } from "./system-prompt.ts";
-import {
-	createJobToolDefinition,
-	DEFAULT_TOOL_SUPERVISION_LIMITS,
-	jobSettledNotice,
-	type SupervisedJob,
-	superviseTool,
-	ToolSupervisor,
-	unwrapSupervisedTool,
-} from "./tool-jobs/index.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
@@ -268,6 +270,12 @@ export type AgentSessionEvent =
 
 /** Listener function for agent session events */
 export type AgentSessionEventListener = (event: AgentSessionEvent) => void;
+
+/**
+ * A change in the background tasks of supervised tool calls, as an app view follows them. `reset`
+ * says the supervisor was replaced, so the tasks of the previous one are gone.
+ */
+export type BackgroundViewEvent = BackgroundEvent | { kind: "reset" };
 
 // ============================================================================
 // Types
@@ -454,6 +462,8 @@ export class AgentSession {
 	// Event subscription state
 	private _unsubscribeAgent?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
+	/** Views that follow the background tasks of supervised tool calls. */
+	private _backgroundListeners: Array<(event: BackgroundViewEvent) => void> = [];
 	private _isAgentRunActive = false;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
@@ -559,7 +569,7 @@ export class AgentSession {
 
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
-	/** Suspends tool calls that outlive their deadline into jobs that keep running. */
+	/** Suspends tool calls that outlive their deadline into tasks that keep running. */
 	private _toolSupervisor: ToolSupervisor | undefined;
 	/** Created on the first `ctx.executeTool()` call. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
@@ -1530,6 +1540,35 @@ export class AgentSession {
 		};
 	}
 
+	/**
+	 * Subscribe to the background tasks of supervised tool calls, for a view that follows them.
+	 * Returns an unsubscribe function for this listener.
+	 */
+	subscribeToBackgroundTasks(listener: (event: BackgroundViewEvent) => void): () => void {
+		this._backgroundListeners.push(listener);
+		return () => {
+			const index = this._backgroundListeners.indexOf(listener);
+			if (index !== -1) {
+				this._backgroundListeners.splice(index, 1);
+			}
+		};
+	}
+
+	/** Background tasks that are still running, in start order. */
+	listBackgroundTasks(): BackgroundTask[] {
+		return this._toolSupervisor?.listRunning() ?? [];
+	}
+
+	/** What a background task is doing now: its latest output and, where available, its process facts. */
+	async describeBackgroundTask(id: string): Promise<BackgroundTaskDetail | undefined> {
+		return await this._toolSupervisor?.describe(id);
+	}
+
+	/** Stop a background task because the user asked for it in the app's background view. */
+	async stopBackgroundTask(id: string): Promise<void> {
+		await this._toolSupervisor?.stop(id);
+	}
+
 	/** Disconnect from agent events during disposal. */
 	private _disconnectFromAgent(): void {
 		if (this._unsubscribeAgent) {
@@ -1560,6 +1599,7 @@ export class AgentSession {
 		);
 		this._disconnectFromAgent();
 		this._eventListeners = [];
+		this._backgroundListeners = [];
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = undefined;
 			this._cacheWarmer.cancel();
@@ -3887,26 +3927,37 @@ export class AgentSession {
 	}
 
 	/**
-	 * Leave a finished background job in the transcript for the next turn, without starting a run.
+	 * Leave a finished background task in the transcript for the next turn, without starting a run.
 	 * Appending it while the agent streams is deferred to the turn end by `sendCustomMessage`.
 	 */
-	private _reportJobSettled(job: SupervisedJob): void {
+	private _reportBackgroundTaskSettled(task: BackgroundTask): void {
 		void this.sendCustomMessage(
-			{ customType: "tool_job", content: jobSettledNotice(job), display: true },
+			{ customType: "background", content: backgroundSettledNotice(task), display: true },
 			{ triggerTurn: false },
 		).catch(() => {
 			// A settle notice is best effort: losing it must not fail the run.
 		});
 	}
 
+	/** Route a supervisor change to the session's own behavior and to the views that follow tasks. */
+	private _handleBackgroundEvent(event: BackgroundEvent): void {
+		if (event.kind === "suspend") this._ensureBackgroundToolActive();
+		else if (event.kind === "settle" && event.unattended) this._reportBackgroundTaskSettled(event.task);
+		this._emitBackgroundEvent(event);
+	}
+
+	private _emitBackgroundEvent(event: BackgroundViewEvent): void {
+		for (const listener of this._backgroundListeners) listener(event);
+	}
+
 	/**
 	 * Make the decision surface available when a call is suspended: a session whose tools were chosen
-	 * explicitly may not have declared `job`, and a suspension without it has no way out.
+	 * explicitly may not have declared `background`, and a suspension without it has no way out.
 	 */
-	private _ensureJobToolActive(): void {
-		if (!this._toolRegistry.has("job") || !this._isAllowedTool("job")) return;
-		if (this.getActiveToolNames().includes("job")) return;
-		this.setActiveToolsByName([...this.getActiveToolNames(), "job"]);
+	private _ensureBackgroundToolActive(): void {
+		if (!this._toolRegistry.has("background") || !this._isAllowedTool("background")) return;
+		if (this.getActiveToolNames().includes("background")) return;
+		this.setActiveToolsByName([...this.getActiveToolNames(), "background"]);
 	}
 
 	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
@@ -4036,9 +4087,11 @@ export class AgentSession {
 			supervision.enabled && this._baseToolsOverride === undefined
 				? new ToolSupervisor(
 						{ ...supervision, maxWaitMs: DEFAULT_TOOL_SUPERVISION_LIMITS.maxWaitMs },
-						{ onSettled: (job) => this._reportJobSettled(job), onSuspend: () => this._ensureJobToolActive() },
+						{ onEvent: (event) => this._handleBackgroundEvent(event) },
 					)
 				: undefined;
+		// A new supervisor starts without tasks, so a view of the previous one drops what it showed.
+		this._emitBackgroundEvent({ kind: "reset" });
 		const timeoutAction = this._toolSupervisor ? "ignore" : "kill";
 		const baseToolDefinitions = this._baseToolsOverride
 			? Object.fromEntries(
@@ -4057,7 +4110,10 @@ export class AgentSession {
 			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),
 		);
 		if (this._toolSupervisor) {
-			this._baseToolDefinitions.set("job", createJobToolDefinition(this._toolSupervisor) as ToolDefinition);
+			this._baseToolDefinitions.set(
+				"background",
+				createBackgroundToolDefinition(this._toolSupervisor) as ToolDefinition,
+			);
 		}
 
 		const extensionsResult = this._resourceLoader.getExtensions();
@@ -4082,7 +4138,7 @@ export class AgentSession {
 
 		const defaultActiveToolNames = this._baseToolsOverride
 			? Object.keys(this._baseToolsOverride)
-			: ["read", "bash", "edit", "write", ...(this._toolSupervisor ? ["job"] : [])];
+			: ["read", "bash", "edit", "write", ...(this._toolSupervisor ? ["background"] : [])];
 		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
 		this._refreshToolRegistry({
 			activeToolNames: baseActiveToolNames,

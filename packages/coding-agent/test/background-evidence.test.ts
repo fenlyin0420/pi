@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { assessProgress, formatDuration } from "../src/core/tool-jobs/evidence.ts";
-import type { ProcessFacts } from "../src/core/tool-jobs/probe.ts";
+import { assessProgress, formatDuration } from "../src/core/background/evidence.ts";
+import type { ProcessFacts } from "../src/core/background/probe.ts";
 
 const facts = (overrides: Partial<ProcessFacts> = {}): ProcessFacts => ({
 	pid: 42,
@@ -86,5 +86,16 @@ describe("formatDuration", () => {
 		expect(formatDuration(12_400)).toBe("12.4s");
 		expect(formatDuration(192_000)).toBe("3m12s");
 		expect(formatDuration(3_840_000)).toBe("1h04m");
+	});
+
+	it("carries a value that rounds up to the next unit instead of reading 60", () => {
+		expect(formatDuration(59_960)).toBe("1m00s");
+		expect(formatDuration(599_999)).toBe("10m00s");
+		expect(formatDuration(3_599_999)).toBe("1h00m");
+	});
+
+	it("keeps the last shown unit below the one it rounds into", () => {
+		expect(formatDuration(59_000)).toBe("59s");
+		expect(formatDuration(3_599_000)).toBe("59m59s");
 	});
 });

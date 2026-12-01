@@ -75,11 +75,15 @@ function formatBytes(bytes: number): string {
 /** Compact duration for evidence lines: 840ms, 12.4s, 3m12s, 1h4m. */
 export function formatDuration(ms: number): string {
 	if (ms < 1000) return `${Math.round(ms)}ms`;
-	const seconds = ms / 1000;
-	if (seconds < 60) return `${Math.round(seconds * 10) / 10}s`;
-	const minutes = Math.floor(seconds / 60);
-	const rest = Math.round(seconds % 60);
-	if (minutes < 60) return `${minutes}m${rest.toString().padStart(2, "0")}s`;
+	if (ms < 60_000) {
+		// Tenths of a second, carried into the next unit when rounding reaches 60.
+		const tenths = Math.round(ms / 100);
+		return tenths < 600 ? `${tenths / 10}s` : "1m00s";
+	}
+	// Round once, to whole seconds, so a remainder never reads 60.
+	const totalSeconds = Math.round(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
 	const hours = Math.floor(minutes / 60);
+	if (hours === 0) return `${minutes}m${(totalSeconds % 60).toString().padStart(2, "0")}s`;
 	return `${hours}h${(minutes % 60).toString().padStart(2, "0")}m`;
 }

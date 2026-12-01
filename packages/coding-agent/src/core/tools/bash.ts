@@ -321,7 +321,7 @@ export function createShellToolDefinition(
 	const spawnHook = options?.spawnHook;
 	const supervised = options?.timeoutAction === "ignore";
 	const timeoutHint = supervised
-		? "Optionally provide `timeout` in seconds: the duration you expect the command to take. Past it the call is suspended as a job that keeps running, and you decide whether to wait or stop it."
+		? "Optionally provide `timeout` in seconds: the duration you expect the command to take. Past it the call is suspended as a background task that keeps running, and you decide whether to wait or stop it."
 		: "Optionally provide a timeout in seconds.";
 	return {
 		name: config.name,

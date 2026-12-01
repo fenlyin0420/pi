@@ -199,7 +199,7 @@ const ToolSupervisionSettingsSchema = Type.Object({
 	enabled: Type.Optional(
 		Type.Boolean({
 			description:
-				"Suspend a tool call that outlives its deadline into a job that keeps running, and let the model decide from reported progress whether to keep waiting or stop it.",
+				"Suspend a tool call that outlives its deadline into a background task that keeps running, and let the model decide from reported progress whether to keep waiting or stop it.",
 			default: SETTINGS_DEFAULTS.toolSupervision.enabled,
 		}),
 	),
@@ -215,10 +215,10 @@ const ToolSupervisionSettingsSchema = Type.Object({
 			default: SETTINGS_DEFAULTS.toolSupervision.maxWallMs,
 		}),
 	),
-	maxJobs: Type.Optional(
+	maxTasks: Type.Optional(
 		nonNegativeSafeInteger({
 			description: "Concurrently suspended tool calls; 0 disables suspension.",
-			default: SETTINGS_DEFAULTS.toolSupervision.maxJobs,
+			default: SETTINGS_DEFAULTS.toolSupervision.maxTasks,
 		}),
 	),
 });

@@ -166,6 +166,17 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.message.followUp` | `alt+enter` (`ctrl+q` on Windows and WSL) | Queue follow-up message |
 | `app.message.dequeue` | `alt+up` (`alt+q` on Windows and WSL) | Restore queued messages to editor |
 
+### Background Tasks
+
+| Keybinding id | Default | Description |
+|--------|---------|-------------|
+| `app.background.open` | `alt+j` | Open the background task list |
+| `app.background.next` | `tab` | Show the next background task in the view |
+| `app.background.previous` | `shift+tab` | Show the previous background task in the view |
+| `app.background.stop` | `x` | Stop the shown background task; press it twice to confirm |
+
+`app.background.open`, a click on the count line above the editor, or a click on a task's line in fullscreen mode opens the task list: one row per running task with its tool, arguments, elapsed time, and output size. `enter` or a click on a row opens that task's view. `app.background.next`, `app.background.previous`, and `app.background.stop` act inside the view. The view takes the place of the chat and fills the screen; `escape` gives the screen back to the list, and `escape` in the list returns to the editor.
+
 ### Tree Navigation
 
 | Keybinding id | Default | Description |

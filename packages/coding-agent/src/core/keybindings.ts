@@ -73,6 +73,10 @@ const APP_KEYBINDINGS = {
 		defaultKeys: windowsKeybindings ? "alt+q" : "alt+up",
 		description: "Restore queued messages",
 	},
+	"app.background.open": { defaultKeys: "alt+j", description: "Open the background task list" },
+	"app.background.next": { defaultKeys: "tab", description: "Task view: next background task" },
+	"app.background.previous": { defaultKeys: "shift+tab", description: "Task view: previous background task" },
+	"app.background.stop": { defaultKeys: "x", description: "Task view: stop the shown background task" },
 	"app.clipboard.pasteImage": {
 		defaultKeys: windowsKeybindings ? ["alt+v", "ctrl+v"] : "ctrl+v",
 		description: "Paste files on macOS, images, or text from clipboard",

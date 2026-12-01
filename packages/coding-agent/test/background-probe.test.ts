@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { probeProcessTree } from "../src/core/tool-jobs/probe.ts";
+import { probeProcessTree } from "../src/core/background/probe.ts";
 
 const skipOnWindows = process.platform === "win32" ? it.skip : it;
 

@@ -1017,14 +1017,14 @@ export class SettingsManager {
 		return shellPath ? normalizePath(shellPath) : shellPath;
 	}
 
-	/** Deadline, wall-clock limit, and job limit of supervised tool execution. */
-	getToolSupervision(): { enabled: boolean; softDeadlineMs: number; maxWallMs: number; maxJobs: number } {
+	/** Deadline, wall-clock limit, and task limit of supervised tool execution. */
+	getToolSupervision(): { enabled: boolean; softDeadlineMs: number; maxWallMs: number; maxTasks: number } {
 		const supervision = this.settings.toolSupervision;
 		return {
 			enabled: supervision?.enabled ?? SETTINGS_DEFAULTS.toolSupervision.enabled,
 			softDeadlineMs: supervision?.softDeadlineMs ?? SETTINGS_DEFAULTS.toolSupervision.softDeadlineMs,
 			maxWallMs: supervision?.maxWallMs ?? SETTINGS_DEFAULTS.toolSupervision.maxWallMs,
-			maxJobs: supervision?.maxJobs ?? SETTINGS_DEFAULTS.toolSupervision.maxJobs,
+			maxTasks: supervision?.maxTasks ?? SETTINGS_DEFAULTS.toolSupervision.maxTasks,
 		};
 	}
 

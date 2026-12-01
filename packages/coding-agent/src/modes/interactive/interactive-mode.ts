@@ -71,11 +71,13 @@ import {
 import {
 	type AgentSession,
 	type AgentSessionEvent,
+	type BackgroundViewEvent,
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
 import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
+import type { BackgroundTask } from "../../core/background/index.ts";
 import {
 	CACHE_TTL_MS,
 	type CacheMiss,
@@ -153,6 +155,9 @@ import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { BackgroundIndicator } from "./components/background-indicator.ts";
+import { BackgroundList } from "./components/background-list.ts";
+import { BackgroundView } from "./components/background-view.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
@@ -595,6 +600,15 @@ export class InteractiveMode {
 	private activeSelectorDispose?: () => void;
 	private footer: FooterComponent;
 	private footerContainer: Container;
+	/** The count line above the editor, together with the task list while it is open. */
+	private backgroundDock: Container;
+	private backgroundIndicator: BackgroundIndicator;
+	private backgroundList: BackgroundList | undefined;
+	private readonly backgroundTasks = new Map<string, BackgroundTask>();
+	private unsubscribeBackgroundTasks: (() => void) | undefined;
+	private backgroundView: BackgroundView | undefined;
+	/** Gives the viewport back to the chat; set while the view owns it. */
+	private releaseViewport: (() => void) | undefined;
 	private footerDataProvider: FooterDataProvider;
 	// Stored so the same manager can be injected into custom editors, selectors, and extension UI.
 	private keybindings: KeybindingsManager;
@@ -806,6 +820,12 @@ export class InteractiveMode {
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footerContainer = new Container();
 		this.footerContainer.addChild(this.footer);
+		this.backgroundIndicator = new BackgroundIndicator({
+			ui: this.ui,
+			onOpen: () => this.openBackgroundTaskList(),
+		});
+		this.backgroundDock = new Container();
+		this.backgroundDock.addChild(this.backgroundIndicator);
 
 		// Load hide thinking block setting
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
@@ -1130,6 +1150,7 @@ export class InteractiveMode {
 			document: this.documentContainer,
 			pendingMessages: this.pendingMessagesContainer,
 			status: this.statusContainer,
+			tasks: this.backgroundDock,
 			widgetsAbove: this.widgetContainerAbove,
 			editor: this.editorContainer,
 			widgetsBelow: this.widgetContainerBelow,
@@ -1144,6 +1165,7 @@ export class InteractiveMode {
 			this.documentContainer,
 			this.pendingMessagesContainer,
 			this.statusContainer,
+			this.backgroundDock,
 			this.widgetContainerAbove,
 			this.editorContainer,
 			this.widgetContainerBelow,
@@ -3353,6 +3375,7 @@ export class InteractiveMode {
 		);
 		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
 		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
+		this.defaultEditor.onAction("app.background.open", () => this.openBackgroundTaskList());
 		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
 		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
@@ -3641,6 +3664,129 @@ export class InteractiveMode {
 		this.unsubscribe = this.session.subscribe(async (event) => {
 			await this.handleEvent(event);
 		});
+		this.unsubscribeBackgroundTasks?.();
+		this.unsubscribeBackgroundTasks = this.session.subscribeToBackgroundTasks((event) =>
+			this.handleBackgroundEvent(event),
+		);
+		// A replaced session starts without tasks; one that already has some (no listener yet) shows them.
+		this.backgroundTasks.clear();
+		for (const task of this.session.listBackgroundTasks()) this.backgroundTasks.set(task.id, task);
+		this.applyBackgroundTasks();
+	}
+
+	private handleBackgroundEvent(event: BackgroundViewEvent): void {
+		switch (event.kind) {
+			case "reset":
+				this.backgroundTasks.clear();
+				break;
+			case "settle":
+				this.backgroundTasks.delete(event.task.id);
+				break;
+			case "suspend":
+			case "output":
+				this.backgroundTasks.set(event.task.id, event.task);
+				break;
+		}
+		this.applyBackgroundTasks();
+	}
+
+	private applyBackgroundTasks(): void {
+		this.backgroundIndicator.setTasks([...this.backgroundTasks.values()]);
+	}
+
+	/**
+	 * Open the list of running tasks above the editor: the middle layer between the count line and a task's own
+	 * page.
+	 */
+	private openBackgroundTaskList(): void {
+		if (this.backgroundList) return;
+		if (this.backgroundTasks.size === 0) {
+			this.showStatus("No background task is running");
+			return;
+		}
+		const list = new BackgroundList({
+			ui: this.ui,
+			tasks: () => [...this.backgroundTasks.values()],
+			// The list gives way to the page, and the page's close comes back to the list.
+			onOpen: (id) => {
+				this.closeBackgroundTaskList();
+				this.showBackgroundTask(id);
+			},
+			onClose: () => this.closeBackgroundTaskList(),
+		});
+		this.backgroundList = list;
+		// The list says how many tasks run, so the count line would repeat it on the row above.
+		this.backgroundDock.removeChild(this.backgroundIndicator);
+		this.backgroundDock.addChild(list);
+		this.ui.setFocus(list);
+		this.ui.requestRender();
+	}
+
+	private closeBackgroundTaskList(): void {
+		const list = this.backgroundList;
+		if (list === undefined) return;
+		this.backgroundList = undefined;
+		this.backgroundDock.removeChild(list);
+		list.dispose();
+		this.backgroundDock.addChild(this.backgroundIndicator);
+		this.ui.setFocus(this.editor);
+		this.ui.requestRender();
+	}
+
+	/**
+	 * Open one background task's view in place of the chat; without an id, the newest running task, or a notice
+	 * when there is none.
+	 */
+	private showBackgroundTask(taskId?: string): void {
+		const newest = [...this.backgroundTasks.keys()].at(-1);
+		const target = taskId ?? newest;
+		if (target === undefined) {
+			this.showStatus("No background task is running");
+			return;
+		}
+		this.closeBackgroundView();
+		const view = new BackgroundView({
+			taskId: target,
+			ui: this.ui,
+			source: {
+				tasks: () => [...this.backgroundTasks.values()],
+				describe: (id) => this.session.describeBackgroundTask(id),
+			},
+			onStop: (id) => void this.session.stopBackgroundTask(id),
+			// The list is the layer this page was opened from, so leaving the page returns to it.
+			onClose: () => {
+				this.closeBackgroundView();
+				this.openBackgroundTaskList();
+			},
+		});
+		this.backgroundView = view;
+		this.releaseViewport = this.takeOverViewport(view);
+	}
+
+	/**
+	 * Show `view` in place of the chat viewport and return what gives the viewport back. Fullscreen mode swaps its
+	 * layout root for the view; regular mode keeps the chat in the terminal's scrollback, where nothing can be
+	 * replaced, so the view covers the screen as a full-bleed overlay instead.
+	 */
+	private takeOverViewport(view: Component): () => void {
+		const viewport = this.ui;
+		if (TuiLayouts.isViewportTUI(viewport)) {
+			viewport.setLayoutRoot(view);
+			viewport.setFocus(view);
+			return () => {
+				viewport.setLayoutRoot(this.fullscreenLayoutRoot);
+				viewport.setFocus(this.editor);
+			};
+		}
+		const overlay = viewport.showOverlay(view, { anchor: "top-left", width: "100%", maxHeight: "100%" });
+		return () => overlay.hide();
+	}
+
+	private closeBackgroundView(): void {
+		this.releaseViewport?.();
+		this.releaseViewport = undefined;
+		this.backgroundView?.dispose();
+		this.backgroundView = undefined;
 	}
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
@@ -7481,6 +7627,11 @@ export class InteractiveMode {
 		this.clearStatusIndicator();
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
+		this.closeBackgroundView();
+		this.closeBackgroundTaskList();
+		this.backgroundIndicator.dispose();
+		this.unsubscribeBackgroundTasks?.();
+		this.unsubscribeBackgroundTasks = undefined;
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
 		if (this.unsubscribe) {
