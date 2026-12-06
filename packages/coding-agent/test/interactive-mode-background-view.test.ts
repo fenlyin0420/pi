@@ -180,9 +180,9 @@ describe("background task list in fullscreen mode", () => {
 		ui.stop({ preserveScreen: true });
 	});
 
-	test("opens a task's page from a row and comes back to the list from there", async () => {
+	test("opens a task's page from a row and comes back to the chat from there", async () => {
 		const ui = createFullscreenTui();
-		const { mode, chatRoot } = createMode(ui);
+		const { mode, chatRoot, dock, indicator } = createMode(ui);
 		ui.setLayoutRoot(chatRoot);
 
 		openBackgroundTaskList.call(mode);
@@ -194,9 +194,12 @@ describe("background task list in fullscreen mode", () => {
 		expect(ui.getFocusedComponent()).toBe(mode.backgroundView);
 
 		mode.backgroundView?.handleInput("\x1b");
-		await vi.waitFor(() => expect(screen(ui)).toContain("Background tasks · 1 running"));
 		expect(mode.backgroundView).toBeUndefined();
-		expect(ui.getFocusedComponent()).toBe(mode.backgroundList);
+		// Closing the page returns to the chat, not to the list: the list is what alt+j opens.
+		expect(mode.backgroundList).toBeUndefined();
+		expect(dock.children).toEqual([indicator]);
+		expect(screen(ui)).toContain("chat transcript");
+		expect(ui.getFocusedComponent()).toBe(mode.editor);
 		ui.stop({ preserveScreen: true });
 	});
 

@@ -3719,7 +3719,7 @@ export class InteractiveMode {
 		const list = new BackgroundList({
 			ui: this.ui,
 			tasks: () => [...this.backgroundTasks.values()],
-			// The list gives way to the page, and the page's close comes back to the list.
+			// The list gives way to the task's page, which returns to the chat when it closes.
 			onOpen: (id) => {
 				this.closeBackgroundTaskList();
 				this.showBackgroundTask(id);
@@ -3765,11 +3765,8 @@ export class InteractiveMode {
 				describe: (id) => this.session.describeBackgroundTask(id),
 			},
 			onStop: (id) => void this.session.stopBackgroundTask(id),
-			// The list is the layer this page was opened from, so leaving the page returns to it.
-			onClose: () => {
-				this.closeBackgroundView();
-				this.openBackgroundTaskList();
-			},
+			// Leaving the page returns to the chat; the list is one key away, not something the page reopens.
+			onClose: () => this.closeBackgroundView(),
 		});
 		this.backgroundView = view;
 		this.releaseViewport = this.takeOverViewport(view);
