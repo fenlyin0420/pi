@@ -24,6 +24,9 @@ const TICK_MS = 1000;
 /** Output rows the view keeps even when the terminal is too short for more. */
 const MIN_OUTPUT_ROWS = 3;
 
+/** Head rows kept on a terminal too short to give the output half the screen. */
+const MIN_HEAD_ROWS = 2;
+
 export interface BackgroundViewSource {
 	/** Running tasks in the order the list shows them, for switching between them. */
 	tasks(): readonly BackgroundTask[];
@@ -53,13 +56,17 @@ export class BackgroundView implements Component {
 	private description: BackgroundTaskDetail | undefined;
 	/** Whether a poll has answered for the shown task; until then the task is not known to be gone. */
 	private polled = false;
-	private readonly header = new Text("", 1, 0);
+	private readonly title = new Text("", 1, 0);
+	/** The call's arguments; a call with a huge one (`write` a file, a long script) is cut, not the output. */
+	private readonly args = new Text("", 1, 0);
+	private readonly evidence = new Text("", 1, 0);
 	private readonly rule = new DynamicBorder();
 	private readonly output = new Text("", 1, 0);
 	private hints = new TruncatedText("", 1, 0);
 	/** The keys line as last set, so a poll that changes nothing keeps the component. */
 	private hintsText = "";
 	private readonly bottomRule = new DynamicBorder();
+	/** First output row drawn, counted in rendered lines; ignored while following the end. */
 	private scrollTop = 0;
 	/** Whether new output keeps the view at its end; false while the user reads older lines. */
 	private following = true;
@@ -85,9 +92,11 @@ export class BackgroundView implements Component {
 	}
 
 	render(width: number): readonly string[] {
-		const head = [...this.header.render(width), ...this.rule.render(width)];
 		const tail = [...this.bottomRule.render(width), ...this.hints.render(width)];
-		const rows = Math.max(head.length + tail.length + MIN_OUTPUT_ROWS, this.ui.terminal.rows);
+		const rows = Math.max(tail.length + MIN_HEAD_ROWS + MIN_OUTPUT_ROWS, this.ui.terminal.rows);
+		// The head takes at most half the screen, so the output always has the other half to scroll in.
+		const headRoom = Math.min(Math.ceil(rows / 2), rows - tail.length - MIN_OUTPUT_ROWS);
+		const head = this.renderHead(width, headRoom);
 		this.outputRows = Math.max(MIN_OUTPUT_ROWS, rows - head.length - tail.length);
 		const content = this.output.render(width);
 		this.contentRows = content.length;
@@ -128,7 +137,9 @@ export class BackgroundView implements Component {
 	}
 
 	invalidate(): void {
-		this.header.invalidate();
+		this.title.invalidate();
+		this.args.invalidate();
+		this.evidence.invalidate();
 		this.rule.invalidate();
 		this.output.invalidate();
 		this.hints.invalidate();
@@ -166,13 +177,39 @@ export class BackgroundView implements Component {
 		if (description === undefined || description.task.settledAt !== undefined) this.stopTicker();
 	}
 
+	/**
+	 * The head, cut to `budget` rows: the title and the rule stay, the measurements come next, and the
+	 * call's arguments fill what is left. The measurements are what only this page shows; the arguments are
+	 * also in the transcript, so a call carrying a file's content cannot push the output off the screen.
+	 */
+	private renderHead(width: number, budget: number): readonly string[] {
+		const title = this.title.render(width);
+		const rule = this.rule.render(width);
+		const evidence = this.evidence.render(width);
+		const args = this.args.render(width);
+		const room = Math.max(0, budget - title.length - rule.length);
+		const evidenceShown = evidence.slice(0, room);
+		const argsRoom = room - evidenceShown.length;
+		// The last row of the arguments says how much of the call is not shown.
+		const cut = args.length > argsRoom && argsRoom > 0;
+		const argsShown = args.slice(0, cut ? argsRoom - 1 : argsRoom);
+		if (cut) {
+			const hidden = args.length - argsShown.length;
+			// The leading space matches the padding of the rendered lines around it.
+			argsShown.push(` ${theme.fg("dim", `… ${hidden} more ${hidden === 1 ? "line" : "lines"} of the call`)}`);
+		}
+		return [...title, ...argsShown, ...evidenceShown, ...rule];
+	}
+
 	private updateChrome(): void {
 		const description = this.description;
 		if (description === undefined) {
 			const message = this.polled
 				? theme.fg("warning", `Background task ${this.taskId} is no longer available`)
 				: theme.fg("muted", `Reading background task ${this.taskId}...`);
-			this.header.setText(message);
+			this.title.setText(message);
+			this.args.setText("");
+			this.evidence.setText("");
 			this.output.setText("");
 			this.updateHints();
 			return;
@@ -187,15 +224,11 @@ export class BackgroundView implements Component {
 			theme.fg(status.token, status.label),
 			theme.fg("muted", elapsed),
 		].join(" · ");
-		// Every line above the output: which task, the call it belongs to, and the measurements around it.
-		const args = paramsBlock(task.params);
-		this.header.setText(
-			[
-				title,
-				...(args === "" ? [] : [theme.fg("muted", args)]),
-				theme.fg("muted", evidenceLines(task, description).join("\n")),
-			].join("\n"),
-		);
+		// Every part of the head is styled line by line: the head is cut by rows, and a line taken out of
+		// the middle of one styled string would lose the style it started with.
+		this.title.setText(title);
+		this.args.setText(mutedLines(paramsBlock(task.params)));
+		this.evidence.setText(mutedLines(evidenceLines(task, description)));
 		this.output.setText(description.text);
 		this.updateHints();
 	}
@@ -315,15 +348,20 @@ function evidenceLines(task: BackgroundTask, description: BackgroundTaskDetail):
 	return lines;
 }
 
+/** Lines drawn muted one by one, so a head cut by rows keeps each line's style with it. */
+function mutedLines(lines: readonly string[]): string {
+	return lines.map((line) => theme.fg("muted", line)).join("\n");
+}
+
 /** The call's arguments, one `key: value` line each, so the command is readable in full. */
-function paramsBlock(params: unknown): string {
-	if (params === null || params === undefined) return "";
-	if (typeof params !== "object") return String(params);
+function paramsBlock(params: unknown): readonly string[] {
+	if (params === null || params === undefined) return [];
+	if (typeof params !== "object") return [String(params)];
 	const lines: string[] = [];
 	for (const [key, value] of Object.entries(params)) {
 		const text = typeof value === "string" ? value : JSON.stringify(value);
 		if (text === undefined) continue;
-		lines.push(`${key}: ${text}`);
+		lines.push(...`${key}: ${text}`.split("\n"));
 	}
-	return lines.join("\n");
+	return lines;
 }

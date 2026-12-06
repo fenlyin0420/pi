@@ -64,6 +64,11 @@ function rendered(view: BackgroundView, width = 80): string {
 	return stripAnsi(view.render(width).join("\n"));
 }
 
+/** Numbered output lines, more than a short terminal holds, so a window has somewhere to scroll. */
+function outputLines(count: number): string {
+	return Array.from({ length: count }, (_, index) => `out ${index}`).join("\n");
+}
+
 beforeAll(() => {
 	initTheme("dark");
 	setKeybindings(new KeybindingsManager());
@@ -116,6 +121,71 @@ describe("BackgroundView", () => {
 		const lines = view.render(80);
 		expect(lines.length).toBeLessThanOrEqual(12);
 		expect(stripAnsi(lines.join("\n"))).toContain("close");
+		view.dispose();
+	});
+
+	test("scrolls the output with the arrow keys, keeping the head and the keys where they are", async () => {
+		const view = createView({ rows: 16, details: () => ({ task: task(), text: outputLines(40), facts: undefined }) });
+		await vi.waitFor(() => expect(rendered(view)).toContain("out 39"));
+
+		view.handleInput("\x1b[A");
+		const up = view.render(80).map(stripAnsi);
+		expect(up[0]).toContain("Background task");
+		expect(up.at(-1)).toContain("close");
+		expect(up.join("\n")).toContain("out 38");
+		expect(up.join("\n")).not.toContain("out 39");
+
+		// Paging down from a window above the end follows the output again.
+		view.handleInput("\x1b[6~");
+		expect(rendered(view)).toContain("out 39");
+		view.dispose();
+	});
+
+	test("scrolls the output on a mouse wheel turn", async () => {
+		const view = createView({ rows: 16, details: () => ({ task: task(), text: outputLines(40), facts: undefined }) });
+		await vi.waitFor(() => expect(rendered(view)).toContain("out 39"));
+
+		view.handleMouse({
+			type: "wheel",
+			button: "none",
+			x: 0,
+			y: 5,
+			screenX: 0,
+			screenY: 5,
+			width: 80,
+			height: 16,
+			shift: false,
+			alt: false,
+			ctrl: false,
+			wheelDelta: -3,
+		});
+		const scrolled = rendered(view);
+		expect(scrolled).toContain("out 36");
+		expect(scrolled).not.toContain("out 39");
+		view.dispose();
+	});
+
+	// A `write` call carries a whole file and a `bash` call a whole script: the head then has to give way,
+	// or the output would be left with the three rows it keeps at minimum.
+	test("keeps half the screen for the output when the call's arguments are long", async () => {
+		const script = Array.from({ length: 60 }, (_, index) => `echo ${index}`).join("\n");
+		const view = createView({
+			rows: 20,
+			details: () => ({ task: task({ params: { command: script } }), text: "line one\nline two", facts: undefined }),
+		});
+		await vi.waitFor(() => expect(rendered(view)).toContain("Background task"));
+
+		const lines = view.render(80).map(stripAnsi);
+		expect(lines).toHaveLength(20);
+		const head = lines.slice(0, 10).join("\n");
+		expect(head).toContain("Background task");
+		expect(head).toContain("echo 0");
+		expect(head).not.toContain("echo 59");
+		expect(head).toContain("more lines of the call");
+		// The measurements stay: they are the part only this page shows.
+		expect(head).toContain("Output 12.1KB");
+		expect(lines.slice(10).join("\n")).toContain("line one");
+		expect(lines.at(-1)).toContain("close");
 		view.dispose();
 	});
 
