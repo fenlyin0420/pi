@@ -16,12 +16,12 @@ import {
 	until,
 } from "@earendil-works/p4/v1";
 import {
-	type ConversationId,
 	fauxAssistantMessage,
 	fauxProvider,
 	LiveDoc,
 	type OpenHarness,
 	type Provider,
+	ROOT_CONVERSATION_ID,
 	SessionHarness,
 	type Tx,
 	thingHarness,
@@ -29,7 +29,7 @@ import {
 import { ProbeNote, ProbeProvider, TranscriptProbe } from "./contract.ts";
 
 /** The main conversation. */
-const MAIN = 1 as ConversationId;
+const MAIN = ROOT_CONVERSATION_ID;
 
 /** Answers' Markdown: a heading, a list, a code block, a paragraph. */
 const ANSWER = [
@@ -60,8 +60,11 @@ function png(bytes: number): string {
 }
 
 export default defineFacet((host, self) => {
-	// One faux provider per provider thing: its answer waits until its run is aborted (a test's Stop).
+	// One faux provider per provider thing: its answer waits until its run is aborted (a test's Stop) or the probe's
+	// `letAnswer` lets it ("released"). One with no answer waiting is kept for the next request.
 	const providers = new Map<string, Provider>();
+	const waiting: (() => void)[] = [];
+	let released = 0;
 	thingHarness(self, ProbeProvider, (things) => ({
 		providers: things.map(({ thing }) => {
 			let provider = providers.get(thing);
@@ -69,25 +72,41 @@ export default defineFacet((host, self) => {
 				const faux = fauxProvider({ provider: thing, models: [{ id: "m1" }] });
 				const waitingAnswer = (_context: unknown, options: { signal?: AbortSignal } | undefined) =>
 					new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
-						options?.signal?.addEventListener("abort", () => resolve(fauxAssistantMessage("stopped")), {
-							once: true,
-						});
+						if (released > 0) {
+							released--;
+							resolve(fauxAssistantMessage("released"));
+							return;
+						}
+						const answer = () => resolve(fauxAssistantMessage("released"));
+						waiting.push(answer);
+						const stop = () => {
+							// A stopped request takes no release.
+							const at = waiting.indexOf(answer);
+							if (at !== -1) waiting.splice(at, 1);
+							resolve(fauxAssistantMessage("stopped"));
+						};
+						options?.signal?.addEventListener("abort", stop, { once: true });
 					});
-				faux.setResponses([waitingAnswer, waitingAnswer, waitingAnswer]);
+				faux.setResponses(Array.from({ length: 8 }, () => waitingAnswer));
 				provider = faux.provider;
 				providers.set(thing, provider);
 			}
 			return provider;
 		}),
 	}));
+	// One clock for every probe object of the worker (each test's writer call holds one anew): two messages never share
+	// a time, as two responses never do (the transcript tells a streaming answer from its committed entry by its time).
+	let clock = Date.now();
+	const now = () => {
+		clock = Math.max(clock + 1, Date.now());
+		return clock;
+	};
 	host.serve(
 		TranscriptProbe,
 		(_params, _principal, _admitted, self) => {
 			const harness = self.registry(SessionHarness);
 			const open = async (ctx: Parameters<typeof until>[2]): Promise<OpenHarness> =>
 				(await until(harness, (value) => value !== undefined, ctx))!;
-			let clock = Date.now();
-			const now = () => ++clock;
 			return {
 				seed: async ({ count, images = 0, callsPerTurn = 2, from }, ctx) => {
 					const durable = (await open(ctx)).durable;
@@ -141,7 +160,8 @@ export default defineFacet((host, self) => {
 					}
 					return null;
 				},
-				stream: async ({ text, thinking = "", deltas, commit = true, at = now(), every }, ctx) => {
+				stream: async ({ text, thinking = "", deltas, commit = true, startedAt, every }, ctx) => {
+					const at = startedAt ?? now();
 					const durable = (await open(ctx)).durable;
 					await durable.commit(async (tx) => {
 						const live = await tx.doc(LiveDoc, MAIN);
@@ -214,7 +234,33 @@ export default defineFacet((host, self) => {
 				},
 				queue: async ({ text, from }, ctx) => {
 					const root = await (await open(ctx)).durable.root(ctx);
-					await root.submit({ ...inputDraft(from, text), whenBusy: "followUp" }, ctx);
+					await root.submit({ ...inputDraft(from, text, []), whenBusy: "followUp" }, ctx);
+					return null;
+				},
+				compaction: async ({ step }, ctx) => {
+					await (await open(ctx)).durable.commit(async (tx) => {
+						const live = await tx.doc(LiveDoc, MAIN);
+						if (step === "start") {
+							live.compactions = [{ taskId: 7 as never, trigger: "threshold", blocking: true, attempt: 1 }];
+							return;
+						}
+						delete live.compactions;
+						await tx.appendEntry(MAIN, {
+							kind: "pi.compaction",
+							data: { reason: "threshold" },
+							model: [{ role: "user", content: [{ type: "text", text: "The summary." }], timestamp: now() }],
+						});
+					}, ctx);
+					return null;
+				},
+				stopped: async ({ text }, ctx) => {
+					await (await open(ctx)).durable.commit(
+						(tx) =>
+							tx.appendEntry(AssistantEntry, MAIN, {
+								model: [{ ...answer(text, now()), stopReason: "aborted" as const }],
+							}),
+						ctx,
+					);
 					return null;
 				},
 				failed: async ({ error }, ctx) => {
@@ -286,9 +332,15 @@ export default defineFacet((host, self) => {
 					}, ctx);
 					return null;
 				},
-				settle: async ({ id, result: output }, ctx) => {
+				letAnswer: async () => {
+					const answer = waiting.shift();
+					if (answer === undefined) released++;
+					else answer();
+					return null;
+				},
+				settle: async ({ toolCall, result: output }, ctx) => {
 					await (await open(ctx)).durable.commit(async (tx) => {
-						await result(tx, id, output, false);
+						await result(tx, toolCall, output, false);
 						const live = await tx.doc(LiveDoc, MAIN);
 						delete live.tools;
 						delete live.run;

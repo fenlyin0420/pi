@@ -1,8 +1,9 @@
-// The project workspace kind on the server (`coding.project`, target §8): its `making` resolves the project's start
-// (the machine asked, else this device's; the model asked, else the nearest defaults' above; the rest copied from those
-// defaults) and answers it as one fixed `sessions.defaults` thing, "Defaults", made in the project's own commit, so a
-// session made in the project starts in its folder (R41's preset) and its Edit holders change it there. The maker must
-// still use that machine at the commit, and the model must be one a new session's agents there are offered.
+// The project workspace kind on the server (`pi.coding.project`, target §8): its `making` resolves the
+// project's start (the machine asked, else this device's; the model asked, else the nearest defaults' above; the rest
+// copied from those defaults) and answers it as one fixed `pi.sessions.defaults` thing, "Session defaults",
+// made in the project's own commit, so a session made in the project starts in its folder (R41's preset) and its Edit
+// holders change it there: the one thing a project comes with. The maker must still use that machine at the commit,
+// and the model must be one a new session's agents there are offered.
 
 import {
 	type Ctx,
@@ -10,6 +11,7 @@ import {
 	forbidden,
 	type P4Principal,
 	SessionDefaultsKind,
+	type ThingId,
 	ThisDevice,
 } from "@earendil-works/p4/v1";
 import {
@@ -51,15 +53,20 @@ export function serveProject(host: FacetHost<P4Principal>): void {
 				opensWith: above.opensWith,
 			};
 			return {
+				// A private make is one commit: no row from above ever sees it.
+				private: input.private ?? false,
 				requires,
-				things: [{ kind: SessionDefaultsKind, name: "Defaults", input: { defaults }, fixed: true }],
+				things: [{ kind: SessionDefaultsKind, name: "Session defaults", input: { defaults }, fixed: true }],
 			};
 		},
 	});
 }
 
-/** This device's machine (Pi's `environments.this-device`), refused when there is none to start a project on. */
-async function thisDevice(ctx: Ctx<P4Principal>): Promise<string> {
+/**
+ * This device's machine (Pi's `pi.environments.this-device`), refused when there is none to start a
+ * project on.
+ */
+async function thisDevice(ctx: Ctx<P4Principal>): Promise<ThingId> {
 	const device = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value;
 	if (device === "") throw forbidden("coding: no machine for the project", { message: messages.message("noMachine") });
 	return device;

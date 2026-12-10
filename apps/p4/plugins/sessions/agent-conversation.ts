@@ -4,18 +4,22 @@
 // harnesses the worker opens (Chord's `self.follow(over, attach)`: a reload of the harness plugin replaces the harness
 // and the view continues), and maps it once to images as references (`image-references.ts`). Every holder reads (each
 // of the agent thing's ticks gives Read), so every holder shares that one follow. A send is a person's, recorded as the
-// input's author from the call's caller (target §6, "Who sent an input"). The transcript plugin draws it on the page.
+// input's author from the call's caller (target §6, "Who sent an input"); a queued one is taken back only by its sender
+// (`withdraw`, Durable's abort of a queued submission), never by a Stop holder: a Stop withdraws everyone's at once,
+// this one message alone is its sender's. The transcript plugin draws it on the page.
 import {
 	type Context,
-	type ConversationKey,
+	ConversationKey,
 	conversationId,
 	type FacetHost,
 	forbidden,
 	type InputAuthor,
+	inputAuthor,
 	invalid,
-	local,
+	MENTIONS_MAX,
+	type MentionPart,
 	type P4Principal,
-	str,
+	type PlacedMention,
 	unknown,
 	until,
 } from "@earendil-works/p4/v1";
@@ -23,20 +27,23 @@ import {
 	admitBySessionAccess,
 	type Conversation,
 	type ConversationView,
-	type EntryId,
+	Expansion,
 	type OpenHarness,
 	SessionHarness,
 } from "@earendil-works/p4/v1/worker";
-import { AgentConversation, type EntriesQuery, type ImageRef } from "./contract.ts";
+import type { InboxItem, InboxState } from "@earendil-works/pi-durable";
+import { AgentConversation, type EntriesQuery, type ImageRef, SAID_MAX, type SendPart } from "./contract.ts";
 import { entryContent, imageBytes, shownEntry, viewMapper } from "./image-references.ts";
+import { messages } from "./messages.ts";
+import { sessionsPlugin } from "./plugin.ts";
 
 /**
  * One conversation's view, followed once for every reader of it: `raw` as Durable gives it (`null` for a key that is
  * no conversation of the session), `view` with images as references.
  */
-const Followed = local("sessions.followed-conversation", {
+export const Followed = sessionsPlugin.local("followed-conversation", {
 	version: 1,
-	params: { conversation: str() },
+	params: { conversation: ConversationKey },
 	members: { raw: unknown(), view: unknown() },
 });
 
@@ -47,12 +54,13 @@ export function serveAgentConversation(host: FacetHost<P4Principal>): void {
 		const harness = self.registry(SessionHarness);
 		// A failed first attachment wakes again with the next harness given (Chord's follow over a registry value).
 		self.retryOn(harness);
-		const id = conversationId(conversation as ConversationKey);
+		const id = conversationId(conversation);
 		const raw = self.follow(harness, async (open: OpenHarness, observer, ctx) => {
 			if ((await open.durable.conversation(id, ctx)) === undefined) return { value: null, detach: () => {} };
 			return open.durable.observeConversation(id, observer, ctx);
 		});
 		const mapped = viewMapper();
+		// Cast: `raw` is Durable's view, `unknown` on this local contract.
 		const view = self.derive([raw], ([value]) => (value === null ? null : mapped(value as ConversationView)));
 		return { raw, view };
 	});
@@ -80,28 +88,53 @@ export function serveAgentConversation(host: FacetHost<P4Principal>): void {
 				image: async (ref: ImageRef, ctx: Context) => {
 					const { conversation: found } = await open(ctx);
 					if (ref.kind === "entry") {
-						const page = await found.entries(
-							{ minEntryId: ref.entry as EntryId, maxEntryId: ref.entry as EntryId },
-							1,
-							undefined,
-							ctx,
-						);
+						const page = await found.entries({ minEntryId: ref.entry, maxEntryId: ref.entry }, 1, undefined, ctx);
 						const entry = page.items[0];
 						if (entry === undefined) throw invalid("args", "sessions: no image there");
 						return imageBytes(entryContent(entry, ref), ref.part);
 					}
 					const raw = await until(followed.raw, () => true, ctx);
-					return imageBytes(queuedContent(raw, ref.item), ref.part);
+					const queued = queuedItem(raw, ref.item);
+					return imageBytes(queued?.mode === "write" ? undefined : queued?.content, ref.part);
 				},
 				// A request id is its sender's own: two people who pick the same id both send, one person's retry once.
-				submit: async ({ text, requestId }, ctx) => {
+				submit: async ({ parts, requestId }, ctx) => {
 					const author = authorOf(ctx.principal);
-					await (await open(ctx)).harness.submit(
+					const { text, mentions } = said(parts);
+					const { harness } = await open(ctx);
+					const expansion = mentions.length === 0 ? undefined : await ctx.get(Expansion, {});
+					await harness.submit(
 						conversation,
-						{ text, requestId: `sessions:${author.id}:${requestId}`, author },
+						{
+							text,
+							requestId: `sessions:${author.person}:${requestId}`,
+							author,
+							// Expanded inside the submit, once ready: one readiness and one deadline for the send.
+							...(expansion === undefined
+								? {}
+								: {
+										mentions: (deadline, context) =>
+											expansion.expand({ conversation, mentions, deadline }, context),
+									}),
+						},
 						ctx,
 					);
 					return null;
+				},
+				// Only its sender: the queued input's author is the caller (by person, so any of their sign-ins). Read from
+				// the followed view, which the page offered it from: an input placed or withdrawn since is no longer in it
+				// (`gone`), and one placed between that read and the abort is Durable's `already_placed`.
+				withdraw: async ({ item }, ctx) => {
+					const caller = authorOf(ctx.principal);
+					const raw = await until(followed.raw, () => true, ctx);
+					const queued = queuedItem(raw, item);
+					if (queued === undefined) return "gone";
+					const author = queued.mode === "write" ? undefined : inputAuthor(queued.entry);
+					if (author?.kind !== "person" || author.person !== caller.person)
+						throw forbidden("sessions: only its sender takes back a queued message");
+					const { harness: found } = await open(ctx);
+					const result = await found.durable.abortSubmission(queued.id, ctx, id);
+					return result === "aborted" ? "withdrawn" : "gone";
 				},
 				abort: async (ctx) => {
 					await (await open(ctx)).conversation.abort(ctx);
@@ -123,16 +156,45 @@ export function serveAgentConversation(host: FacetHost<P4Principal>): void {
 function authorOf(principal: P4Principal | undefined): Extract<InputAuthor, { kind: "person" }> {
 	// `undefined`: no principal, which Chord never runs a remote call with; refused all the same, as no person.
 	if (principal?.kind !== "person") throw forbidden(`sessions: a ${principal?.kind} sends through SessionHarness`);
-	return { kind: "person", id: principal.id, name: principal.name };
+	return { kind: "person", person: principal.person, name: principal.name };
 }
 
-/** A page of `conversation`'s entries, newest last: the ones right before `maxEntryId` unless `ascending`. */
+/**
+ * The said text `parts` make (each mention as `@<label>`) and its mentions with where their words are, refused when the
+ * text is blank or longer than `SAID_MAX`, or has more than `MENTIONS_MAX` mentions (wire input: `Send` bounds each
+ * part and their count, not their sum or kinds).
+ */
+function said(parts: readonly SendPart[]): { text: string; mentions: PlacedMention[] } {
+	let text = "";
+	const mentions: PlacedMention[] = [];
+	for (const part of parts) {
+		if (typeof part === "string") text += part;
+		else text = mentioned(text, part, mentions);
+		if (text.length > SAID_MAX) throw invalid("args", `sessions: a message is at most ${SAID_MAX} characters`);
+		if (mentions.length > MENTIONS_MAX)
+			throw invalid("args", `sessions: a message mentions at most ${MENTIONS_MAX} things`, {
+				message: messages.message("tooManyMentions", MENTIONS_MAX),
+			});
+	}
+	if (text.trim() === "") throw invalid("args", "sessions: a message says something");
+	return { text, mentions };
+}
+
+/** `text` with `mention`'s words after it, the mention added to `mentions` with their place. */
+function mentioned(text: string, mention: MentionPart, mentions: PlacedMention[]): string {
+	const { type, subject, label } = mention;
+	const words = `@${label}`;
+	mentions.push({ type, subject, label, at: text.length, end: text.length + words.length });
+	return text + words;
+}
+
+/** A page of `conversation`'s entries, newest last: the ones right before `maxEntry` unless `ascending`. */
 async function entriesOf(conversation: Conversation, query: EntriesQuery, context: Context) {
 	const order = query.order ?? "descending";
 	const page = await conversation.entries(
 		{
-			...(query.minEntryId === undefined ? {} : { minEntryId: query.minEntryId as EntryId }),
-			...(query.maxEntryId === undefined ? {} : { maxEntryId: query.maxEntryId as EntryId }),
+			...(query.minEntry === undefined ? {} : { minEntryId: query.minEntry }),
+			...(query.maxEntry === undefined ? {} : { maxEntryId: query.maxEntry }),
 			order,
 		},
 		query.limit,
@@ -143,10 +205,9 @@ async function entriesOf(conversation: Conversation, query: EntriesQuery, contex
 	return { items: order === "descending" ? items.reverse() : items, more: page.next !== undefined };
 }
 
-/** The content of queued input `item` in Durable's view `view` (its `pi.inbox` document). */
-function queuedContent(view: unknown, item: number) {
-	const inbox = (view as ConversationView | null)?.docs["pi.inbox"] as
-		| { readonly items: readonly { readonly id: number; readonly content?: string | readonly { type: string }[] }[] }
-		| undefined;
-	return inbox?.items.find((queued) => queued.id === item)?.content;
+/** Queued item `item` of Durable's view `view` (its `pi.inbox` document), if it is queued there. */
+function queuedItem(view: unknown, item: number): InboxItem | undefined {
+	// Cast: `view` is Durable's view, `unknown` on the local contract; its `pi.inbox` is Durable's inbox document.
+	const inbox = (view as ConversationView | null)?.docs["pi.inbox"] as InboxState | undefined;
+	return inbox?.items.find((queued) => queued.id === item);
 }

@@ -5,7 +5,7 @@
 
 import { CodeSnippet, Text } from "@earendil-works/elanor-react";
 import { useMessages, useMessageText, useRegistry } from "@earendil-works/p4/v1/web";
-import { callStatus, cardCallOf, cardWords, toolCallOf } from "../cards.ts";
+import { callLabel, callStatus, cardCallOf, cardWords, toolCallOf } from "../cards.ts";
 import { type CallStatus, type CardCall, type ToolCall, type ToolCard, ToolCards } from "../contract.web.ts";
 import { messages } from "../messages.ts";
 import type { CallRef } from "../rows.ts";
@@ -16,8 +16,8 @@ import styles from "./rows.module.css";
 /** `call`'s card. */
 export function CallRow({ call }: { readonly call: CallRef }) {
 	const { session } = useTranscript();
-	const slot = useLiveSlice(`slot:${call.id}`);
-	const nested = useLiveSlice(`nested:${call.id}`);
+	const slot = useLiveSlice(`slot:${call.toolCall}`);
+	const nested = useLiveSlice(`nested:${call.toolCall}`);
 	const busy = useLiveSlice("busy");
 	const cards = useRegistry(ToolCards);
 	// A call known only by its result has no arguments its tool's card could read: the generic card, until it loads.
@@ -36,9 +36,7 @@ export function CallRow({ call }: { readonly call: CallRef }) {
 function CardHead({ card, call }: { readonly card: ToolCard | undefined; readonly call: CardCall }) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	const running = call.status === "running" || call.status === "pending";
-	const label = running ? card?.running?.(call) : card?.describe?.(call).label;
-	const words = cardWords(label, call, text);
+	const words = cardWords(callLabel(card, call), call, text);
 	const failure = call.status === "error" ? card?.failure?.(call) : undefined;
 	const status = statusKey(call.status);
 	return (

@@ -7,8 +7,16 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type InputAuthor, type Reference, type Source } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, PHONE, SHOTS, type Viewport } from "@earendil-works/p4/v1/testing";
+import {
+	BACKGROUND_CONTEXT as context,
+	type InputAuthor,
+	type Reference,
+	type SessionId,
+	SessionWorkspace,
+	type Source,
+	sessionOf,
+} from "@earendil-works/p4/v1";
+import { BROWSER_SKIP, DESKTOP, ids, PHONE, SHOTS, type Viewport } from "@earendil-works/p4/v1/testing";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import {
 	attributeValues,
@@ -19,15 +27,19 @@ import {
 	releaseFrames,
 } from "../../things/test/page-world.ts";
 import {
+	backToTheEnd,
 	beforeLoad,
 	COUNT_MEASURES,
 	COUNT_RENDERS,
 	frames,
+	leaveTheEnd,
 	loadAll,
 	NO_OVERFLOW_ANCHOR,
 	rest,
 	type Scrolled,
 	scrolled,
+	TO_END,
+	TO_END_SHOWN,
 	VISIBILITY,
 	wheel,
 } from "./page-tools.ts";
@@ -35,7 +47,7 @@ import {
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
 
 /** Who makes the sessions: the test. */
-const BY: Source = { kind: "plugin", plugin: "test" };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** The looks every case runs at. */
 const LOOKS: readonly { readonly name: string; readonly viewport: Viewport; readonly scheme: "light" | "dark" }[] = [
@@ -53,11 +65,11 @@ const LONG = Array.from(
 /** A page world with sessions in Team, each written by the probe. */
 type SessionWorld = PageWorld & {
 	/** Makes a session in Team; its id. */
-	session(name: string): Promise<string>;
+	session(name: string): Promise<SessionId>;
 	/** Runs `fn` with the probe of `session`'s worker. */
-	writer<T>(session: string, fn: (probe: Reference<typeof TranscriptProbe>) => Promise<T>): Promise<T>;
+	writer<T>(session: SessionId, fn: (probe: Reference<typeof TranscriptProbe>) => Promise<T>): Promise<T>;
 	/** Opens the probe's page on `session` (`other`: the session the switch shows). */
-	show(session: string, other?: string): Promise<void>;
+	show(session: SessionId, other?: SessionId): Promise<void>;
 	/** The page's reader as an input's author: their messages are the reader's own. */
 	readonly reader: InputAuthor;
 };
@@ -69,15 +81,20 @@ async function sessionWorld(look: (typeof LOOKS)[number]): Promise<SessionWorld>
 	await recordAttribute(world.page, "data-transcript-edge");
 	return {
 		...world,
-		session: (name) =>
-			world.store((store, ctx) =>
-				store.makeWorkspace({ kind: "sessions.session", workspace: world.team, name, input: {}, by: BY }, ctx),
+		session: async (name) =>
+			sessionOf(
+				await world.store((store, ctx) =>
+					store.makeWorkspace(
+						{ kind: SessionWorkspace.name, workspace: world.team, name, input: {}, by: BY },
+						ctx,
+					),
+				),
 			),
-		reader: { kind: "person", id: world.page.as.id, name: world.page.as.name },
+		reader: { kind: "person", person: world.page.as.person, name: world.page.as.name },
 		writer: (session, fn) =>
 			world.page.server.host.root(async (ctx) => fn(await ctx.get(TranscriptProbe, { session })), context),
-		show: async (session, other = "") => {
-			await world.page.open(`/probe?session=${session}&other=${other}`);
+		show: async (session, other) => {
+			await world.page.open(`/probe?session=${session}&other=${other ?? ""}`);
 			await world.shows("[data-transcript-scroller] [data-row-key]");
 		},
 	};
@@ -168,7 +185,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 	for (const look of LOOKS) {
 		describe(`${look.name}, ${look.scheme}`, () => {
 			let w: SessionWorld;
-			let deploy: string;
+			let deploy: SessionId;
 			before(async () => {
 				w = await sessionWorld(look);
 				deploy = await w.session("Deploy fix");
@@ -208,13 +225,14 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				const id = await w.writer(deploy, (probe) =>
 					probe.slot({ tool: "bash", what: "sleep 1", status: "running", output: "x" }, context),
 				);
+				// The run's line goes on while the call runs (its newest item the call's), quiet once it settled.
+				const line = `[...document.querySelectorAll("[data-transcript-activity]")].at(-1)`;
 				await w.page.browser.wait(
-					`document.querySelector('[data-row-key="act:${id}"] [data-transcript-activity][data-running]') !== null`,
+					`${line}?.dataset.active !== undefined && ${line}.querySelector("[data-current]").textContent.includes("sleep 1")`,
 				);
-				await w.writer(deploy, (probe) => probe.settle({ id, result: "done" }, context));
-				await w.page.browser.wait(
-					`document.querySelector('[data-row-key="act:${id}"] [data-transcript-activity][data-running]') === null`,
-				);
+				assert.ok(id.startsWith("call-"));
+				await w.writer(deploy, (probe) => probe.settle({ toolCall: id, result: "done" }, context));
+				await w.page.browser.wait(`${line}.dataset.active === undefined`);
 			});
 
 			// Opus, round 1 (should 3): "Start of conversation" showed before the view arrived, and for good for a key of
@@ -233,20 +251,30 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await w.writer(senders, async (probe) => {
 					await probe.say({ from: w.reader, text: "mine" }, context);
 					// Stored as "Leo (then)": the page shows Leo's name now, looked up by id.
-					await probe.say({ from: { kind: "person", id: leo, name: "Leo (then)" }, text: "from Leo" }, context);
+					await probe.say(
+						{ from: { kind: "person", person: leo, name: "Leo (then)" }, text: "from Leo" },
+						context,
+					);
 					// Nobody of that id is here: the name the entry stored.
-					await probe.say({ from: { kind: "person", id: "gone", name: "Mara" }, text: "from Mara" }, context);
-					const report = { kind: "subagent", conversation: "3", name: "reviewer" } as const;
+					await probe.say(
+						{ from: { kind: "person", person: ids.person("gone"), name: "Mara" }, text: "from Mara" },
+						context,
+					);
+					const report = { kind: "subagent", conversation: ids.conversation("3"), name: "reviewer" } as const;
 					await probe.say({ from: { ...report, outcome: "answered" }, text: "looks fine" }, context);
 					await probe.say({ from: { ...report, outcome: "failed" }, text: "no model" }, context);
 					await probe.say(
-						{ from: { kind: "agent", session: "s2", name: "Deploy fix" }, text: "from a coordinator" },
+						{
+							from: { kind: "agent", session: ids.session("s2"), name: "Deploy fix" },
+							text: "from a coordinator",
+						},
 						context,
 					);
 					// Durable's own input (a hook's continuation): no author.
 					await probe.say({ text: "continue" }, context);
 				});
 				await w.show(senders);
+				// The subagent's two reports are messages too, its output drawn as Markdown (ERNDL-1631).
 				await w.page.browser.wait(`document.querySelectorAll("[data-transcript-user]").length === 7`);
 				await w.page.browser.wait(
 					`[...document.querySelectorAll("[data-transcript-sender]")].some((e) => e.textContent === "Leo")`,
@@ -288,6 +316,14 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					).length`,
 				);
 				assert.equal(robots, 4, "a robot before each agent's name");
+				assert.equal(
+					await read<number>(
+						w,
+						`document.querySelectorAll("[data-transcript-agent-output] [data-transcript-markdown]").length`,
+					),
+					2,
+					"a report's words as Markdown",
+				);
 				await w.page.browser.screenshot(`${SHOTS}/transcript-senders-${look.name}-${look.scheme}.png`);
 			});
 
@@ -323,7 +359,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 			// Ramiz's c6fedb0e8 (p3), ERNDL-1485: a run of queued messages is one sender's, queued the same way.
 			it("puts one Queued note on each run of one sender queued the same way", async () => {
 				const queue = await w.session("Queue");
-				const leo = { kind: "person", id: "leo", name: "Leo" } as const;
+				const leo = { kind: "person", person: ids.person("leo"), name: "Leo" } as const;
 				await w.writer(queue, async (probe) => {
 					await probe.busy({ on: true }, context);
 					await probe.queue({ from: leo, text: "Leo one" }, context);
@@ -377,13 +413,18 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 			// Astra, the 4d05188c9 look: Copy on an answer took the focus from the draft; Ramiz's keeps the caret there.
 			it("Copy on an answer leaves the focus in the draft", async () => {
 				const copying = await w.session("Copying");
-				await w.writer(copying, (probe) => probe.stream({ text: "Copy **this** verbatim", deltas: 1 }, context));
+				// The text names the look: the clipboard is Chromium's, shared by every page of the test process, so the
+				// other look's copy left there must not pass for this one's.
+				const text = `Copy **this** verbatim (${look.name}, ${look.scheme})`;
+				await w.writer(copying, (probe) => probe.stream({ text, deltas: 1 }, context));
 				await w.show(copying);
 				const b = w.page.browser;
 				const copy = '[data-transcript-answer="final"] [aria-label="Copy answer"]';
 				await w.shows(copy);
 				await w.shows("[data-composer] [data-message]");
+				// Browser-wide: it names the page's context, else the grant goes to Chromium's default one.
 				await b.call("Browser.grantPermissions", {
+					browserContextId: b.context,
 					origin: new URL(await b.evaluate<string>("location.href")).origin,
 					permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
 				});
@@ -397,7 +438,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					await b.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 				} else await b.click(copy);
 				await w.shows('[data-transcript-answer="final"] [data-copy-state="copied"]');
-				assert.equal(await b.evaluate<string>("navigator.clipboard.readText()"), "Copy **this** verbatim");
+				assert.equal(await b.evaluate<string>("navigator.clipboard.readText()"), text);
 				assert.equal(
 					await b.evaluate<boolean>(`document.querySelector("[data-message]").contains(document.activeElement)`),
 					true,
@@ -612,13 +653,13 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await w.page.open(`/probe?session=${partial}`);
 				await w.shows("[data-transcript-edge='start']");
 				await w.writer(partial, (probe) =>
-					probe.stream({ text: "partial only", deltas: 1, commit: false, at: 777 }, context),
+					probe.stream({ text: "partial only", deltas: 1, commit: false, startedAt: ids.epochMs(777) }, context),
 				);
 				await w.page.browser.wait(`document.body.textContent.includes("partial only")`);
 				await frames(w.page.browser, 4);
 				assert.deepEqual(await read(w, "window.transcriptShown"), []);
 				await w.writer(partial, (probe) =>
-					probe.stream({ text: "partial only, now whole", deltas: 1, at: 777 }, context),
+					probe.stream({ text: "partial only, now whole", deltas: 1, startedAt: ids.epochMs(777) }, context),
 				);
 				await w.page.browser.wait("window.transcriptShown.includes(777)");
 			});
@@ -673,17 +714,18 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await settled(w);
 				assert.deepEqual(await shortFrames(w), [], "opening: frames short of the end (px)");
 				const before = new Set((await scrolled(w.page.browser)).rows.map((row) => row.key));
-				await read(w, "(window.rowRenders = {}, window.paintedGaps = [])");
+				await read(w, "(window.rowRenders = {}, window.rowUpdates = {}, window.paintedGaps = [])");
 				await w.writer(deploy, (probe) => probe.say({ from: w.reader, text: "one new entry" }, context));
 				await w.page.browser.wait(`document.body.textContent.includes("one new entry")`);
 				await frames(w.page.browser, 10);
 				assert.deepEqual(await shortFrames(w), [], "a new entry: frames short of the end (px)");
 				const rendered = Object.keys(await read<Record<string, number>>(w, "window.rowRenders"));
 				assert.ok(rendered.length > 0, "the new row rendered");
+				const updated = Object.keys(await read<Record<string, number>>(w, "window.rowUpdates"));
 				assert.deepEqual(
-					rendered.filter((key) => before.has(key)),
+					updated.filter((key) => before.has(key)),
 					[],
-					`rows drawn before rendered again: ${JSON.stringify(rendered)}`,
+					`rows drawn before rendered again: ${JSON.stringify(updated)}`,
 				);
 				// Opus, round 2 (must 1): the composer growing (lines typed, a notice, the phone's keyboard) left the list
 				// a frame short of the end: the viewport's shrink is pinned before the frame paints.
@@ -695,7 +737,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				// The draft is kept on the device: the next opening starts without it.
 				await read(
 					w,
-					`for (const key of Object.keys(localStorage)) if (key.startsWith("p4.transcript.composer.")) localStorage.removeItem(key)`,
+					`for (const key of Object.keys(localStorage)) if (key.startsWith("pi.transcript.composer:")) localStorage.removeItem(key)`,
 				);
 				await read(w, "window.paintedGaps = []");
 				// Its own text: the cases after it wait for LONG's last paragraph.
@@ -712,34 +754,183 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				// Settled first (measured, any earlier page in): what streaming renders is counted, not the opening's.
 				await settled(w);
 				const before = new Set((await scrolled(w.page.browser)).rows.map((row) => row.key));
-				await read(w, "(window.rowRenders = {}, window.frameCount = 0)");
+				await read(w, "(window.rowRenders = {}, window.rowUpdates = {}, window.frameCount = 0)");
 				await w.writer(deploy, (probe) => probe.stream({ text: LONG, deltas: 500 }, context));
 				await w.page.browser.wait(`document.body.textContent.includes("Paragraph 23")`);
 				await frames(w.page.browser);
-				const { renders, drawn } = await read<{ renders: Record<string, number>; drawn: number }>(
-					w,
-					"({ renders: window.rowRenders, drawn: window.frameCount })",
-				);
+				const { renders, updates, drawn } = await read<{
+					renders: Record<string, number>;
+					updates: Record<string, number>;
+					drawn: number;
+				}>(w, "({ renders: window.rowRenders, updates: window.rowUpdates, drawn: window.frameCount })");
 				// The streamed answer is the last row, and none drawn before renders again. Rows may mount: the streaming
-				// row is laid out first at an answer's estimate and then measured at its first, short text, so the end
-				// comes up and the band takes in rows above (seen at the desktop's viewport: the answer and the activity
-				// row above the drawn ones). Mounting them is the list's work; rendering one drawn before would be a leak.
+				// row is placed first at an answer's estimate and then measured at its first, short text, so the end
+				// comes up and the band takes in rows above, among them one the estimate's band had dropped (the row at
+				// the band's top edge, drawn again: a mount, as the rows' places decide). Mounting them is the list's
+				// work; a row drawn before rendering where it stood would be a leak.
 				const streamed = (await scrolled(w.page.browser)).rows.at(-1)!.key;
 				assert.ok(streamed.startsWith("a:") && !before.has(streamed), `the streamed answer last: ${streamed}`);
-				const others = Object.entries(renders).filter(([key]) => key !== streamed && before.has(key));
-				assert.deepEqual(others, [], `no committed row rendered: ${JSON.stringify(renders)}`);
+				const others = Object.entries(updates).filter(([key]) => key !== streamed && before.has(key));
+				assert.deepEqual(others, [], `no committed row rendered: ${JSON.stringify(updates)}`);
 				assert.ok(renders[streamed]! <= drawn + 2, `${renders[streamed]} renders in ${drawn} frames`);
 			});
 
-			it("follows the end; scrolled away it stays; Jump to latest brings it back; the end holds its room", async () => {
+			// The rows' cost rule for a run's line (sessions.md "Latency and cost"): it renders when a step comes, never
+			// for a token; a streamed thought renders only its Detail below the line.
+			it("a run's line: a new step renders only the line, a streamed thought only its Detail", async () => {
+				const run = await w.session("Run");
+				await w.show(run);
+				await w.writer(run, async (probe) => {
+					await probe.say({ from: w.reader, text: "look around" }, context);
+					await probe.call({ tool: "bash", what: "pwd", result: "/home" }, context);
+					await probe.busy({ on: true }, context);
+				});
+				const line = `document.querySelector("[data-transcript-activity]")`;
+				await w.page.browser.wait(`${line}?.dataset.active !== undefined`);
+				await frames(w.page.browser, 4);
+				const key = await read<string>(w, `${line}.closest("[data-row-key]").dataset.rowKey`);
+				const before = new Set((await scrolled(w.page.browser)).rows.map((row) => row.key));
+				await read(w, "(window.rowUpdates = {}, window.lineUpdates = {}, window.thoughtUpdates = {})");
+				await w.writer(run, (probe) => probe.call({ tool: "bash", what: "ls", result: "a" }, context));
+				await w.page.browser.wait(`${line}.querySelector("[data-current]").textContent.includes("bash ls")`);
+				await frames(w.page.browser, 4);
+				const stepped = Object.keys(await read<Record<string, number>>(w, "window.rowUpdates"));
+				assert.deepEqual(
+					stepped.filter((each) => before.has(each)),
+					[key],
+					`a new step: rows drawn before rendered again: ${JSON.stringify(stepped)}`,
+				);
+				// A thought begins (a step: the line renders), then streams on.
+				const at = ids.epochMs(Date.now() + 1_000_000);
+				const words = `Where am I? ${"The folder, then its files. ".repeat(30)}Enough thinking.`;
+				await w.writer(run, (probe) =>
+					probe.stream({ text: "", thinking: "Where am I? ", deltas: 1, commit: false, startedAt: at }, context),
+				);
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript-thought]")?.textContent.includes("Where am I?") === true`,
+				);
+				await frames(w.page.browser, 4);
+				await read(w, "(window.rowUpdates = {}, window.lineUpdates = {}, window.thoughtUpdates = {})");
+				await w.writer(run, (probe) =>
+					probe.stream({ text: "", thinking: words, deltas: 40, commit: false, startedAt: at }, context),
+				);
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript-thought]").textContent.includes("Enough thinking.")`,
+				);
+				await frames(w.page.browser, 4);
+				await w.page.browser.screenshot(`${SHOTS}/transcript-thinking-${look.name}-${look.scheme}.png`);
+				const { thought, lines, renders, updates } = await read<{
+					thought: Record<string, number>;
+					lines: Record<string, number>;
+					renders: Record<string, number>;
+					updates: Record<string, number>;
+				}>(
+					w,
+					"({ thought: window.thoughtUpdates, lines: window.lineUpdates, renders: window.rowRenders, updates: window.rowUpdates })",
+				);
+				assert.ok((thought[key] ?? 0) > 1, `the Detail rendered per token: ${JSON.stringify(thought)}`);
+				assert.equal(lines[key], undefined, `the line rendered for a token: ${JSON.stringify(lines)}`);
+				// No row drawn before rendered again, and no new row mounted (an answer's before its first words).
+				const others = [
+					...Object.keys(updates).filter((each) => each !== key && before.has(each)),
+					...Object.keys(renders).filter((each) => !before.has(each)),
+				];
+				assert.deepEqual(others, [], `other rows rendered or mounted: ${JSON.stringify(renders)}`);
+				// The answer's words end the run before they are committed: the line turns quiet, to its summary.
+				await w.writer(run, (probe) =>
+					probe.stream({ text: "Done.", thinking: words, deltas: 2, commit: false, startedAt: at }, context),
+				);
+				await w.page.browser.wait(
+					`${line}.dataset.active === undefined && document.querySelector("[data-transcript-thought]") === null`,
+				);
+				// Its two calls and the thought, streaming still.
+				assert.equal(
+					await w.page.browser.text("[data-transcript-activity] [data-current]"),
+					"Used 2 tools, 3 steps",
+				);
+				await w.writer(run, (probe) => probe.busy({ on: false }, context));
+			});
+
+			// An open run's step rows follow its line: the line is still the run's while the agent works, and nothing is
+			// keyed after its steps.
+			it("an open run's line goes on while the agent works: one element, its steps streaming into it", async () => {
+				const opened = await w.session("Opened");
+				await w.show(opened);
+				await w.writer(opened, async (probe) => {
+					await probe.say({ from: w.reader, text: "look around" }, context);
+					await probe.call({ tool: "bash", what: "pwd", result: "/home" }, context);
+				});
+				await w.page.browser.click(`[data-transcript-activity][aria-expanded="false"]`);
+				await w.shows(`[data-transcript-call="bash"]`);
+				const line = `document.querySelector("[data-transcript-activity]")`;
+				await read(w, `(window.openLine = ${line}, true)`);
+				await w.writer(opened, (probe) => probe.busy({ on: true }, context));
+				await w.page.browser.wait(`${line}.dataset.active !== undefined`);
+				await w.writer(opened, (probe) => probe.call({ tool: "bash", what: "ls", result: "a" }, context));
+				await w.page.browser.wait(`${line}.querySelector("[data-current]").textContent.includes("bash ls")`);
+				await w.writer(opened, (probe) =>
+					probe.stream({ text: "", thinking: "Where now?", deltas: 1, commit: false }, context),
+				);
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript-thought]")?.textContent.includes("Where now?") === true`,
+				);
+				assert.equal(await read(w, `window.openLine === ${line}`), true, "the same element");
+				assert.equal(await read(w, `document.querySelectorAll("[data-transcript-activity]").length`), 1);
+				assert.equal(await read(w, `${line}.getAttribute("aria-expanded")`), "true");
+				assert.equal(
+					await read(w, `document.body.textContent.includes("Working")`),
+					false,
+					"no second line for the run",
+				);
+				await w.writer(opened, (probe) => probe.busy({ on: false }, context));
+			});
+
+			// Elanor's Marker: one element from "Compacting context…" to "Context compacted" (or its end isn't announced).
+			it("a compaction is one marker, breathing while it runs; a stop is a marker at the start", async () => {
+				const marked = await w.session("Marked");
+				await w.show(marked);
+				await w.writer(marked, async (probe) => {
+					await probe.say({ from: w.reader, text: "tidy up" }, context);
+					await probe.compaction({ step: "start" }, context);
+				});
+				const marker = `document.querySelector("[data-transcript-marker=compacted]")`;
+				await w.page.browser.wait(
+					`${marker}?.dataset.active !== undefined && ${marker}.textContent.includes("Compacting context")`,
+				);
+				assert.equal(await read(w, `${marker}.dataset.placement`), "center");
+				await read(w, `(window.compacting = ${marker}, true)`);
+				await w.writer(marked, (probe) => probe.compaction({ step: "end" }, context));
+				await w.page.browser.wait(`${marker}.textContent.includes("Context compacted")`);
+				await w.page.browser.wait(`${marker}.dataset.active === undefined`);
+				assert.equal(await read(w, `window.compacting === ${marker}`), true, "the same element");
+				await w.writer(marked, (probe) => probe.stopped({ text: "Half an answer" }, context));
+				const stopped = `document.querySelector("[data-transcript-marker=stopped]")`;
+				await w.page.browser.wait(`${stopped}?.textContent.includes("Stopped") === true`);
+				assert.equal(await read(w, `${stopped}.dataset.placement`), "start");
+				await w.page.browser.screenshot(`${SHOTS}/transcript-markers-${look.name}-${look.scheme}.png`);
+			});
+
+			it("follows the end; scrolled away it stays; the to-end button glides it back; the end holds its room", async () => {
 				await w.show(deploy);
 				await w.writer(deploy, (probe) => probe.stream({ text: LONG, deltas: 20 }, context));
 				await w.page.browser.wait(`document.body.textContent.includes("Paragraph 23")`);
 				await frames(w.page.browser);
 				assert.equal((await scrolled(w.page.browser)).atEnd, true, "followed the streamed answer");
 				await wheel(w.page.browser, -600);
-				await w.shows("[data-transcript-jump]");
+				await w.page.browser.wait(TO_END_SHOWN);
+				assert.deepEqual(
+					await read(
+						w,
+						`(() => { const b = document.querySelector(${JSON.stringify(TO_END)}); return [b.getAttribute("aria-label"), b.tabIndex]; })()`,
+					),
+					["Scroll to the end", 0],
+					"named, and in the tab order while away",
+				);
 				const away = await rested(w);
+				await w.page.browser.wait(
+					`getComputedStyle(document.querySelector("[data-transcript-to-end]")).opacity === "1"`,
+				);
+				await w.page.browser.screenshot(`${SHOTS}/transcript-to-end-${look.name}-${look.scheme}.png`);
 				const reading = away.rows.find((row) => row.top + row.height > 0)!;
 				await w.writer(deploy, (probe) => probe.say({ from: w.reader, text: "one more" }, context));
 				await w.page.browser.wait(`document.body.textContent.includes("one more")`);
@@ -749,9 +940,19 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					still !== undefined && Math.abs(still.top - reading.top) <= 1,
 					"nothing moved while scrolled away",
 				);
-				await w.page.browser.click("[data-transcript-jump]");
-				await frames(w.page.browser);
+				// The press leaves the focus where it was (the composer keeps it, and with it a phone's keyboard).
+				await read(
+					w,
+					`(window.field = document.querySelector("[data-composer] textarea, [data-composer] [contenteditable]"), window.field.focus(), true)`,
+				);
+				await backToTheEnd(w.page.browser);
 				assert.equal((await scrolled(w.page.browser)).atEnd, true);
+				assert.equal(await read(w, `document.activeElement === window.field`), true, "the focus stayed");
+				assert.equal(
+					await read(w, `document.querySelector("[data-transcript-to-end] button").tabIndex`),
+					-1,
+					"out of the tab order once hidden",
+				);
 				// While the agent writes, a row replaced by a shorter one leaves its room: the end doesn't move.
 				await w.writer(deploy, (probe) =>
 					probe.stream({ text: `${LONG}\n\nHeld long.`, deltas: 4, commit: false }, context),
@@ -767,7 +968,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await w.writer(deploy, (probe) => probe.busy({ on: false }, context));
 			});
 
-			it("a step's thinking streaming after tool calls: the list is as tall as its rows, and no Jump to latest at the end", async () => {
+			it("a step's thinking streaming after tool calls: the list is as tall as its rows, and no to-end button at the end", async () => {
 				const steps = await w.session("Steps");
 				await w.show(steps);
 				await w.writer(steps, (probe) =>
@@ -778,7 +979,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await w.page.browser.wait(`document.body.textContent.includes("Paragraph 23")`);
 				for (const what of ["pwd", "ls"])
 					await w.writer(steps, (probe) => probe.call({ tool: "bash", what, result: "/home" }, context));
-				// The next step thinks (folded under "Thought") before it writes anything.
+				// The next step thinks (below the run's line) before it writes anything.
 				await w.writer(steps, (probe) =>
 					probe.stream(
 						{
@@ -791,7 +992,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					),
 				);
 				await w.page.browser.wait(
-					`[...document.querySelectorAll("[data-transcript-answer=note]")].some((e) => e.textContent.includes("Thought"))`,
+					`document.querySelector("[data-transcript-thought]")?.textContent.includes("Where am I?") === true`,
 				);
 				await frames(w.page.browser, 3);
 				const state = await scrolled(w.page.browser);
@@ -805,11 +1006,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					`no room held below the rows: scrollHeight ${state.height}, rows ${rows}, spacers ${spacers.top} and ${spacers.bottom}`,
 				);
 				assert.equal(state.atEnd, true, "following the end");
-				assert.equal(
-					await read(w, `document.querySelector("[data-transcript-jump]") === null`),
-					true,
-					"no Jump to latest",
-				);
+				assert.equal(await read(w, `!(${TO_END_SHOWN})`), true, "no to-end button");
 				await w.writer(steps, (probe) => probe.busy({ on: false }, context));
 			});
 
@@ -829,6 +1026,28 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					assert.ok(state.rows.length <= limit, `${state.rows.length} rows drawn at ${at}`);
 					assert.deepEqual(outsideBand(state), [], `rows outside the band at ${at}`);
 				}
+			});
+
+			// A row leaving the DOM is no longer observed: an observed element that left reports a size of 0, which
+			// would be kept as its height, and the rows scrolled away would shrink the list.
+			it("rows scrolled out of the DOM keep their heights: the list is as tall at the top as at the end", async () => {
+				const away = await w.session("Scrolled away");
+				await w.writer(away, (probe) => probe.seed({ from: w.reader, count: 300 }, context));
+				await w.show(away);
+				await loadAll(w.page.browser);
+				await read(w, `document.querySelector("[data-transcript-scroller]").scrollTop = 1e9`);
+				await rest(w.page.browser);
+				await frames(w.page.browser, 3);
+				const end = await scrolled(w.page.browser);
+				await read(w, `document.querySelector("[data-transcript-scroller]").scrollTop = 0`);
+				await rest(w.page.browser);
+				await frames(w.page.browser, 3);
+				const top = await scrolled(w.page.browser);
+				assert.equal(top.top, 0, "at the top");
+				assert.ok(
+					Math.abs(top.height - end.height) <= 1,
+					`the list kept its height: ${end.height} px at the end, ${top.height} px at the top`,
+				);
 			});
 
 			for (const anchoring of ["the browser's", "by hand (Safari)"]) {
@@ -866,6 +1085,46 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					const settled = (await scrolled(w.page.browser)).rows.map((row) => row.key).join();
 					await frames(w.page.browser, 2);
 					assert.equal((await scrolled(w.page.browser)).rows.map((row) => row.key).join(), settled);
+					if (id !== undefined)
+						await w.page.browser.call("Page.removeScriptToEvaluateOnNewDocument", { identifier: id });
+				});
+			}
+
+			// Mario, on the live site: scrolling up to the top stopped the view with React's "Maximum update depth
+			// exceeded". An answer far taller than its estimate (many short paragraphs) came into the range above the
+			// viewport: the browser's anchor moved the scroll position by the difference, so the range placed against the
+			// estimate dropped the row, whose leaving moved the position back, and so on within one commit. A row is
+			// measured in the commit that draws it.
+			for (const anchoring of ["the browser's", "by hand (Safari)"]) {
+				it(`scrolling up past a row far taller than its estimate draws each step and reaches the top (${anchoring})`, async () => {
+					const id =
+						anchoring === "the browser's" ? undefined : await beforeLoad(w.page.browser, NO_OVERFLOW_ANCHOR);
+					const tall = await w.session(`Tall answer, ${anchoring}`);
+					await w.writer(tall, async (probe) => {
+						await probe.seed({ from: w.reader, count: 10 }, context);
+						const paragraphs = Array.from({ length: 300 }, (_, i) => `Line ${i}.`).join("\n\n");
+						await probe.stream({ text: paragraphs, deltas: 1 }, context);
+						await probe.seed({ from: w.reader, count: 60 }, context);
+					});
+					await w.show(tall);
+					await settled(w);
+					await leaveTheEnd(w.page.browser);
+					// Up 300 px a step; 120 steps cover this content, the tall answer's height included.
+					let tallDrawn = false;
+					let at = await scrolled(w.page.browser);
+					for (let step = 0; step < 120 && at.top > 0; step++) {
+						await read(w, `document.querySelector("[data-transcript-scroller]").scrollTop -= 300`);
+						await frames(w.page.browser);
+						at = await scrolled(w.page.browser);
+						assert.ok(
+							at.rows.some((row) => row.top < at.client && row.top + row.height > 0),
+							`a row drawn in the viewport at ${at.top}`,
+						);
+						tallDrawn ||= await read<boolean>(w, `document.body.textContent.includes("Line 299.")`);
+					}
+					assert.equal(at.top, 0, "the top reached");
+					assert.ok(tallDrawn, "the tall answer drawn on the way");
+					assert.deepEqual(w.page.browser.errors, []);
 					if (id !== undefined)
 						await w.page.browser.call("Page.removeScriptToEvaluateOnNewDocument", { identifier: id });
 				});
@@ -1032,7 +1291,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					await w.page.browser.text(`[data-transcript-call="bash"][data-status="running"]`),
 					/first line/,
 				);
-				await w.writer(cards, (probe) => probe.settle({ id, result: "all done" }, context));
+				await w.writer(cards, (probe) => probe.settle({ toolCall: id, result: "all done" }, context));
 				await w.page.browser.wait(`document.body.textContent.includes("all done")`);
 				await w.writer(cards, (probe) =>
 					probe.slot({ tool: "bash", what: "wait", status: "waiting", output: "" }, context),
@@ -1048,7 +1307,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				const orphan = await w.session("Orphan");
 				await w.writer(orphan, (probe) => probe.orphan({ tool: "probe_tool", result: "lone" }, context));
 				await w.show(orphan);
-				assert.equal(await w.page.browser.text("[data-transcript-activity]"), "Used a tool");
+				assert.match(await w.page.browser.text("[data-transcript-activity] [data-current]"), /^Used a tool/);
 				await w.page.browser.click("[data-transcript-activity]");
 				await w.shows('[data-transcript-call="probe_tool"]');
 				assert.match(await w.page.browser.text('[data-transcript-call="probe_tool"]'), /lone/);
@@ -1060,7 +1319,9 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 			it("shown for another session, a transcript reports that session's answers, also older ones", async () => {
 				const older = await w.session("Older");
 				const newer = await w.session("Newer");
-				await w.writer(older, (probe) => probe.stream({ text: "An old answer.", deltas: 1, at: 1000 }, context));
+				await w.writer(older, (probe) =>
+					probe.stream({ text: "An old answer.", deltas: 1, startedAt: ids.epochMs(1000) }, context),
+				);
 				await w.writer(newer, (probe) => probe.stream({ text: "A new answer.", deltas: 1 }, context));
 				await w.show(older, newer);
 				await w.page.browser.wait("window.transcriptShown.at(-1) === 1000");
@@ -1102,7 +1363,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await wheel(w.page.browser, -3000);
 				await w.page.browser.wait(
 					`(() => { const s = document.querySelector("[data-transcript-scroller]");
-						return document.querySelector("[data-transcript-jump]") !== null
+						return ${TO_END_SHOWN}
 							&& s.scrollHeight - s.scrollTop - s.clientHeight > s.clientHeight; })()`,
 				);
 				const height = await read<number>(w, `document.querySelector("[data-transcript-scroller]").scrollHeight`);
@@ -1116,7 +1377,7 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				);
 				await read(w, observed("A newer answer.", false));
 				assert.deepEqual(await reported(), first, "nothing new while scrolled up");
-				await w.page.browser.click("[data-transcript-jump]");
+				await w.page.browser.click(TO_END);
 				await w.page.browser.wait(`window.transcriptShown.length === ${first.length + 1}`);
 				await read(w, `window.setVisibility("hidden")`);
 				await w.writer(shown, (probe) => probe.stream({ text: "The newest answer.", deltas: 2 }, context));

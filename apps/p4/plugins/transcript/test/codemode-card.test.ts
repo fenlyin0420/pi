@@ -5,8 +5,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type Source } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP } from "@earendil-works/p4/v1/testing";
+import { BACKGROUND_CONTEXT as context, SessionWorkspace, type Source, sessionOf } from "@earendil-works/p4/v1";
+import { BROWSER_SKIP, DESKTOP, ids } from "@earendil-works/p4/v1/testing";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import { pageWorld } from "../../things/test/page-world.ts";
 import { codemodeWords } from "../codemode-card.ts";
@@ -16,14 +16,14 @@ import type { CardCall } from "../contract.web.ts";
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
 
 /** Who makes the session: the test. */
-const BY: Source = { kind: "plugin", plugin: "test" };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** A script's call as the card's words get it. */
 const CALL: CardCall = {
 	name: "codemode",
 	args: { kind: "object", value: { code: "1" } },
 	status: "done",
-	session: "s",
+	session: ids.session("s"),
 };
 
 describe("code mode's card", () => {
@@ -39,10 +39,12 @@ describe("code mode's card in a transcript", { skip: BROWSER_SKIP }, () => {
 	it("shows the calls' count and failures, the script, and each nested call by its tool's card (desktop)", async () => {
 		const world = await pageWorld({ plugins: [PROBE], viewport: DESKTOP });
 		try {
-			const session = await world.store((store, ctx) =>
-				store.makeWorkspace(
-					{ kind: "sessions.session", workspace: world.team, name: "Script", input: {}, by: BY },
-					ctx,
+			const session = sessionOf(
+				await world.store((store, ctx) =>
+					store.makeWorkspace(
+						{ kind: SessionWorkspace.name, workspace: world.team, name: "Script", input: {}, by: BY },
+						ctx,
+					),
 				),
 			);
 			await world.page.server.host.root(async (ctx) => {
@@ -72,7 +74,8 @@ describe("code mode's card in a transcript", { skip: BROWSER_SKIP }, () => {
 			})()`);
 			assert.equal(shown.calls, "2 calls, 1 failed");
 			assert.ok(shown.code.includes("tools.probe_tool"));
-			assert.deepEqual(shown.nested, ["Probed", "mystery"]);
+			// A short call's arguments, kept whole by code mode, reach its card: "Probed it".
+			assert.deepEqual(shown.nested, ["Probed it", "mystery"]);
 			assert.deepEqual(world.page.browser.errors, []);
 			assert.deepEqual(world.page.server.errors, []);
 		} finally {
@@ -85,10 +88,12 @@ describe("code mode's card's result", { skip: BROWSER_SKIP }, () => {
 	it("shows the script's output beside its source (desktop)", async () => {
 		const world = await pageWorld({ plugins: [PROBE], viewport: DESKTOP });
 		try {
-			const session = await world.store((store, ctx) =>
-				store.makeWorkspace(
-					{ kind: "sessions.session", workspace: world.team, name: "Script", input: {}, by: BY },
-					ctx,
+			const session = sessionOf(
+				await world.store((store, ctx) =>
+					store.makeWorkspace(
+						{ kind: SessionWorkspace.name, workspace: world.team, name: "Script", input: {}, by: BY },
+						ctx,
+					),
 				),
 			);
 			await world.page.server.host.root(async (ctx) => {
