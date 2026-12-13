@@ -32,7 +32,7 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | tick | one right a kind grants, named by the lowest rung that has it (`atLeast`): Read, Write; the workspace's Present, Make, Move, Rename, Hide, Share (and Request with ERNDL-1280, planned) | permission, scope |
 | answer | a caller's ticks on a thing in a workspace, perhaps none: what their rung there gives | |
 | admission | Chord's decision, before an object's factory, whether and at which level a principal gets it | access check |
-| the World | the things plugin's in-memory picture of workspaces, role rows, where each thing lives and the switches: answers, lists, `Locate` | index, cache |
+| the World | the things layer's in-memory picture of workspaces, role rows, where each thing lives and the switches: answers, lists, `Locate` | index, cache |
 | row fact | what a list shows of a row besides its name: `touchedAt`, `attention`, a summary | metadata |
 | mark | a per-person value a plugin declares on rows (`<plugin>Plugin.mark`) | tag |
 | agent | a party, not a thing: a session's main agent and subagents, living in its agent thing | bot |
@@ -55,21 +55,23 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | location | where a conversation works: a machine and a full folder path on it | place |
 | view | one way to show a target (thing, workspace, person, group); a kind has 0 to n | pane, panel |
 | app | draws the whole main area (`appView`) where the address names it or a place opens with it; a listed one (the default) is offered by the switcher, the app tiles and Opens with | view |
-| app choice | an app named in the address by `?app=<app>` (a switcher entry, a tile, a row's "Open in <App>"): it draws that page only; the next move goes where moves go (a place in its own app) | override, pick |
+| app choice | an app named in the address by `?app=<app>` (a switcher entry, a tile, a row's "Open in <App>"): moves from there stay in it until one reaches a workspace opening with another app | override, pick |
+| app link | a link an app builds to a target: in the app drawing the page, but a workspace whose own Opens with names another app opens in that app; moves go the same way (`appOfLink`, `useAppLinks`, `useOpenAppLink`) | |
 | piece | a view's or app's own part of the address, after `/-/` | route state |
 | view host | the page part that resolves and draws a target's view (`useViewHost`, `HostedView`) | router |
 | component | a React component offered to others (`<plugin>Web.component`), no `View` suffix (`PaneLayout`) | widget |
 | layout | the pane grid: splits, tabs, chips on a phone | |
-| chrome | the page's frame: top bar, app switcher, account, the phone's View sheet | shell |
+| chrome | the page's frame: title bar, app switcher, account, the phone's View sheet | shell |
+| title bar | the window's one top row, the chrome's: beside an app window's controls, filled by the page's items (`TitleBarItem`, `TitleBarTitle`) | top bar, header, toolbar |
 
 ## The root on the page
 
 People read the root as no workspace at all: the level above every workspace, where what applies everywhere lives. So
 the page never shows its stored name and never offers to rename it:
 
-- **One word, "Global".** It is the root kind's title (the things plugin's message `root`), so every place name on the
+- **One word, "Global".** It is the root kind's title (the things layer's message `root`), so every place name on the
   page goes through `useNames().place(kind, name)`, which answers the title for the root and the name for every other
-  workspace (`plugins/things/names.ts`). A row that carries a place's id and name without its kind (the owners'
+  workspace (`src/things/names.ts`). A row that carries a place's id and name without its kind (the owners'
   overviews) goes through `usePlaceAt()`, which compares the id with Pi's. Sentences take the word as a place name:
   "from Global", "New in Global", "Move to Global", "Editor in Global".
 - **Paths leave it out where every path starts there**: the start screen's Where shows "webshop › api", not "Global ›
@@ -133,7 +135,7 @@ order, by `PluginPath`.
 | another object, a `contribute` object | `<name>.<what>` | `pi.control.plugins`; `contribute(host, notesPlugin.id("x"), …)` |
 | messages | namespace = the plugin name (`notesPlugin.messages(catalog)`; a second catalog `<name>.<short>`); keys are names, never English | `noNote` (`messages.ts`) |
 | a kind's tool | its verb (kebab case), installed under the kind's (or interface's) agent form, `<agent form>__<verb>`: the declared name with `.` written `__` and `-` written `_` (`agentKind`, `agentTool`; names start with a letter, so two never meet in one script identifier); its namespace is the agent form, so scripts call `tools.<agent form>__<verb>()` or, dotted, `tools.pi.notes.notes.add()` | `pi__notes__notes__add`, `acme__tally__tally__add`; a part's own `pi__providers__model_provider__models` |
-| an MCP server's tool (the one exception) | as pi names MCP tools: `mcp__<server>__<tool>` (pi-mcp's `createMcpToolName`) in a namespace of its own per server, `mcp__<server>`; `<server>` is the server thing's name (letters and digits, one `_` between words, at most 30 characters), the nearest of several with one name keeping it and each other one a short hash of its id after it (so a nearer server of the same name takes the plain name over: a script's `mcp__github__…` then calls it). A part's tool in a namespace of its own is named under that namespace, which must be an MCP server's; a plugin's name never starts with `mcp` (its agent forms would read as MCP tools) | `mcp__github__list_issues`, `mcp__github_3fa9c1__list_issues` |
+| an MCP server's tool (the one exception) | as pi names MCP tools: `mcp__<server>__<tool>` (pi-mcp's `createMcpToolName`) in a namespace of its own per server, `mcp__<server>`; `<server>` is the server thing's name (letters and digits, one `_` between words, at most 30 characters), the nearest of several with one name keeping it and each other one a short hash of its id after it (so a nearer server of the same name takes the plain name over: a script's `mcp__github__…` then calls it). A server of an `mcp.json` file (the MCP files kind) is named by its name in the file the same way, one namespace for that name at every location the session works at, a call going to the one at the caller's location; the things name theirs first, and a file's server whose part a thing has gets a short hash of its name after it. A part's tool in a namespace of its own is named under that namespace, which must be an MCP server's; a plugin's name never starts with `mcp` (its agent forms would read as MCP tools) | `mcp__github__list_issues`, `mcp__github_3fa9c1__list_issues` |
 | another tool (direct, always installed) | `<noun>__<verb>`: the noun is the plugin's name, or what the tool works on (scripts call `tools.<noun>.<verb>()`); direct tools keep Durable's names | `walk__wait`, `counter__peek`; `read`, `bash` |
 | files | `server.ts`, `worker.ts`, `web.tsx`; `plugin.ts` (the maker), `contract.ts` (shared), `contract.<host>.ts`; `store.ts`, `messages.ts`, `<thing>-view.tsx`; one file per concept | `notes/` |
 | view id, app id | the kind's name while it has one view, else `<name>.<view>`; an app `<name>.app`; made once in `contract.ts` as an exported token, `<What>View` or `<What>App`, that everything naming it imports (its component named apart: `NotesScreen`, `CodingAppView`) | `export const NotesView = notesPlugin.view("notes")`, `SessionView` (`pi.transcript.session`), `CodingApp` (`pi.coding.app`) |
@@ -173,7 +175,8 @@ one name from `/v1`, so a value of one where another belongs doesn't compile.
   function, `plugin(...)`'s methods and the address parser);
   everything else reads them typed through its schema. Times come from `epochNow()` (the clock), `epochPlus(at, ms)`
   (a time and a span), `epochOf(ms)` (an outside library's milliseconds, rounded) and `NO_TIME` (no time), all in
-  `/v1`.
+  `/v1`. A new UUID id is `uuidv7()` (`/v1`), one derived from a key a UUIDv5 (`thingIdFor`); a token's or a
+  protocol's id keeps its format; `randomUUID` only for a value that must be unguessable (target §2, "Typed ids").
   Tests make theirs with `ids` (`/v1/testing`, testing.md).
 - Tick names have no brand: Chord's `TickName<C>` where the kind is known.
 

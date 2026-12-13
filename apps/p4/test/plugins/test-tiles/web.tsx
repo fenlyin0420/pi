@@ -2,7 +2,8 @@
 // page it draws, as a launcher shows them.
 
 import { defineFacet, Translations } from "@earendil-works/p4/v1";
-import { AppsIcon, AppTiles, appView, useComponent, usePageView } from "@earendil-works/p4/v1/web";
+import { AppsIcon, appView, useComponent } from "@earendil-works/p4/v1/web";
+import { AppTiles } from "@earendil-works/p4/v1/web/chrome";
 import { testTilesPlugin } from "./plugin.ts";
 
 /** The app's title, a catalog of its own, so a page that renders it (the switcher) reports nothing. */
@@ -15,7 +16,6 @@ export default defineFacet((_host, self) => {
 
 /** The page's tiles. */
 function Tiles() {
-	const page = usePageView();
 	const Component = useComponent(AppTiles);
-	return Component === undefined ? null : <Component page={page} />;
+	return Component === undefined ? null : <Component />;
 }

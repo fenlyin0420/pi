@@ -22,6 +22,7 @@ import {
 	obj,
 	type P4Principal,
 	PluginError,
+	type Problem,
 	type Reference,
 	reportError,
 	type Static,
@@ -29,11 +30,13 @@ import {
 	type ThingId,
 	union,
 	until,
+	uuidv7,
 	type Writable,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
-import { OneThing, SecretRecords, Secrets, ServerRuntime, withSecret } from "@earendil-works/p4/v1/server";
-import { AccountState, type Problem, RadiusAccount } from "./contract.ts";
+import { OneThing, ServerRuntime } from "@earendil-works/p4/v1/server";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { AccountState, RadiusAccount } from "./contract.ts";
 import { messages } from "./messages.ts";
 import {
 	type Credential,
@@ -143,9 +146,8 @@ export function serveSignIn(host: FacetHost<P4Principal>): void {
 			async () => {},
 			() => flow.end(),
 		);
-		const records = self.get(SecretRecords, {});
 		// A sign-in interrupted between its vault write and its keep leaves a secret nobody names: removed once live.
-		self.onLive((context) => flow.sweep(records, context));
+		self.onLive((context) => flow.sweep(context));
 		return {
 			account: self.derive([account, flow.attempt], ([{ kept }, now]) => stateOf(kept, now)),
 			access: self.derive([account], ([{ kept }]) =>
@@ -196,7 +198,7 @@ class SignInFlow {
 	readonly attempt: Writable<Attempt>;
 	readonly #parts: FlowParts;
 	/** This flow's id: its refresh lease's (`Refreshing`). */
-	readonly #id = crypto.randomUUID();
+	readonly #id = uuidv7();
 	/** Aborted when the object ends: a sign-in under way stops with it (a refresh does not: its credential is saved). */
 	readonly #life = new AbortController();
 	#running: AbortController | undefined;
@@ -280,17 +282,15 @@ class SignInFlow {
 	}
 
 	/** Removes every secret of the Radius thing but the kept one's (see `serveSignIn`). */
-	sweep(records: Reference<typeof SecretRecords>, context: Context): Promise<void> {
+	sweep(context: Context): Promise<void> {
 		return this.#inLine(async () => {
 			const thing = await this.#accountThing(context);
-			let after: string | undefined;
-			do {
-				const page = await records.secrets.ofThing.page({ thing }, 50, context, { after });
-				for (const { token } of page.items) {
-					if (token !== this.#parts.account.value.kept?.token) await this.#removeSecret(token, context);
-				}
-				after = page.next;
-			} while (after !== undefined);
+			const token = this.#parts.account.value.kept?.token;
+			await this.#parts.secrets
+				.keepOnly({ thing, ...(token === undefined ? {} : { token }) }, context)
+				.catch((error: unknown) => {
+					reportError("radius: a replaced credential stayed in the vault", error, context);
+				});
 		});
 	}
 
@@ -321,7 +321,7 @@ class SignInFlow {
 			const previous = this.#parts.account.value.kept;
 			this.#held = { token, credential };
 			await this.#parts.account.change((draft) => {
-				draft.kept = { signIn: crypto.randomUUID(), token, gateway, ...who, refused: false };
+				draft.kept = { signIn: uuidv7(), token, gateway, ...who, refused: false };
 			}, context);
 			if (previous !== null) await this.#removeSecret(previous.token, context);
 			return true;

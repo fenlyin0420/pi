@@ -1,15 +1,16 @@
 // The rail's views (`rail-view.tsx`, `rail-row-view.tsx`, `rail-menu.tsx`, `rail-dialogs.tsx`): every rail fixture
-// drawn at both widths (rows, folds, things here then "from above" and "hidden" behind their folds, greyed with no lock
-// or "from", the things switch in the rail's ⋯ and its call, a rail without the coding plugin's sections); one header
-// row (+ New and the rail's ⋯), no headings, each session once, sessions then places then things; + New opens the add
-// sheet at once (Recommended first), Back closes it; levels' places by name and sessions by newest activity, a level
+// drawn at both widths (rows, folds, things here then "from above" (grouped by kind, a group of two behind its own
+// fold) and "hidden" behind their folds, greyed with no lock or "from", the things switch in the rail's ⋯ and its
+// call, a rail without the coding plugin's sections); one header row (+ New and the rail's ⋯), no headings, each
+// session once, sessions then places then things; + New opens the add sheet at once (Recommended first), Back closes
+// it; levels' places by name and sessions by newest activity, a level
 // made appearing live; a click pushes the row's full path with the app kept and Back steps back; a place's Settings
 // from its ⋯ in one push; a project's + with Session opening the start screen there, Back returning; on a phone ☰ opens
 // the drawer as one entry, Back closes it, a pick navigates leaving no drawer entry; a guest of one session sees the
 // levels above it as text and no + New; the row menu on right click and ⋯ (desktop) and from its ⋯ as the row's sheet
 // (phone; Back closes it first), its Rename in place (no Save) and Archive; a place opening with another app: its icon
 // labelled, a click on it leaves the coding app for that app in one push, Back returns, a session below it stays in the
-// coding app with its ⋯ offering "Open in" that app, and no link while that place's Opens with is on its way; a place
+// coding app with no "Open in" in its ⋯, and no link while that place's Opens with is on its way; a place
 // opening with Home: its name whole or cut but always shown, Home's small mark after it in its link, a tap on the mark
 // opening Home there, its ⋯ "Open in Coding" showing it in the coding app once; a plugin's section, its rows open and
 // have their menus, the main area's gear opens the Settings face and Back returns; a plugin's thing rows and sessions
@@ -21,23 +22,18 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import {
-	CodingToolsKind,
-	BACKGROUND_CONTEXT as context,
-	epochNow,
-	epochPlus,
-	SessionWorkspace,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, epochNow, epochPlus } from "@earendil-works/p4/v1";
 import { setRowFacts, Things } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, DESKTOP, ids, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
-import { Place } from "../../../test/plugins/places/contract.ts";
-import { gatedFrames, gateFrames, recordFrames, releaseFrames } from "../../things/test/page-world.ts";
-import { pathTo } from "../../things/test/test-app-page.ts";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { BROWSER_SKIP, DESKTOP, ids, PHONE, Place, SHOTS } from "@earendil-works/p4/v1/testing";
+import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
+import { codingWorld } from "../../../test/coding-world.ts";
+import { gatedFrames, gateFrames, pathTo, recordFrames, releaseFrames } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { Project } from "../contract.ts";
-import { RAIL, railFixtures } from "../fixtures/rail.ts";
+import { PROVIDER_INTERFACE, RAIL, railFixtures } from "../fixtures/rail.ts";
 import { CodingApp } from "../plugin.ts";
 import { fixturePage } from "./fixture-world.ts";
-import { BY, codingWorld } from "./world.ts";
 
 /** The page's address now: its path and query. */
 const HERE = "location.pathname + location.search";
@@ -308,7 +304,8 @@ describe("the rail over its fixtures", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(shows("[data-coding-row='ws-fix-deploy']"));
 				await browser.wait(shows("[data-coding-rail-menu]"));
 				// Things: after the level's sessions and places, here, then those from above behind one fold (greyed, no
-				// lock and no "from"), the hidden ones behind another.
+				// lock and no "from"), grouped there (the two providers behind their group's fold), the hidden ones behind
+				// another.
 				await page.open("/?view=rail&fixture=things");
 				await browser.wait(shows("[data-coding-thing='th-defaults']"));
 				assert.deepEqual(await browser.evaluate(itemsAt(RAIL.project)), [
@@ -320,8 +317,25 @@ describe("the rail over its fixtures", { skip: BROWSER_SKIP }, () => {
 				const fold = (which: string) =>
 					`[data-coding-level='${RAIL.project}'] [data-coding-things-fold='${which}']`;
 				await browser.click(fold("above"));
-				await browser.wait(shows(`[data-coding-folded='above'][data-coding-item='${RAIL.anthropic}']`));
 				await browser.wait(shows(`[data-coding-folded='above'][data-coding-item='${RAIL.tools}']`));
+				assert.equal(await browser.evaluate(none(`[data-coding-item='${RAIL.anthropic}']`)), true);
+				const group = `[data-coding-level='${RAIL.project}'] [data-coding-group-item='${PROVIDER_INTERFACE}']`;
+				assert.equal(await browser.text(`${group} [data-coding-group-name]`), "app", "its title alone, no count");
+				// Its name presses as a place's link does (the pointer), folding it; its fold after the name, as a place's.
+				assert.equal(
+					await browser.evaluate(
+						`getComputedStyle(document.querySelector("${group} [data-coding-group-name]")).cursor`,
+					),
+					"pointer",
+				);
+				await browser.click(`${group} [data-coding-group-name]`);
+				await browser.wait(shows(`${group} [data-coding-things-group][aria-expanded='true']`));
+				await browser.click(`${group} [data-coding-things-group]`);
+				await browser.wait(shows(`${group} [data-coding-things-group][aria-expanded='false']`));
+				await browser.click(`${group} [data-coding-things-group]`);
+				await browser.wait(shows(`[data-coding-folded='above'][data-coding-item='${RAIL.anthropic}']`));
+				await browser.wait(shows(`[data-coding-folded='above'][data-coding-item='${RAIL.openai}']`));
+				await browser.screenshot(join(SHOTS, `rail-things-groups-${form}.png`));
 				assert.equal(await browser.evaluate(none("[data-coding-level] [data-things-from]")), true);
 				assert.equal(await browser.evaluate(none("[data-coding-folded='hidden']")), true);
 				await browser.click(fold("hidden"));
@@ -413,10 +427,10 @@ describe("the rail's Archive", { skip: BROWSER_SKIP }, () => {
 				assert.deepEqual({ name, place }, { name: false, place: true });
 				await browser.click(`[data-coding-restore='${w.deployFix}']`);
 				await browser.wait(none(row));
-				await w.store(async (store, ctx) => {
-					const [line] = await store.archivedOf({ workspaces: [w.deployFix] }, ctx);
+				await w.page.server.host.root(async (ctx) => {
+					const [line] = await (await ctx.get(Things, {})).archivedOf({ workspaces: [w.deployFix] }, ctx);
 					assert.equal(line?.archived, false);
-				});
+				}, context);
 				// Archived again, then deleted: the one question, then gone for good.
 				await archive();
 				await browser.wait(shows(row));
@@ -425,8 +439,13 @@ describe("the rail's Archive", { skip: BROWSER_SKIP }, () => {
 				await browser.click("[data-coding-confirm] [data-things-confirm-go]");
 				await browser.wait(none(row));
 				await browser.wait(none("[data-coding-confirm]"));
-				await w.store(async (store, ctx) =>
-					assert.deepEqual(await store.archivedOf({ workspaces: [w.deployFix] }, ctx), []),
+				await w.page.server.host.root(
+					async (ctx) =>
+						assert.deepEqual(
+							await (await ctx.get(Things, {})).archivedOf({ workspaces: [w.deployFix] }, ctx),
+							[],
+						),
+					context,
 				);
 				assert.deepEqual(browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);
@@ -536,8 +555,8 @@ describe("a place opening with another app in the rail", { skip: BROWSER_SKIP },
 			assert.deepEqual(await browser.evaluate("window.navs"), ["push"]);
 			await browser.back();
 			await browser.wait(`${HERE} === ${JSON.stringify(start)}`);
-			// A session below it stays in the coding app (only the place's own Opens with leaves), without the icon; its ⋯
-			// opens it in that app once.
+			// A session below it stays in the coding app (only the place's own Opens with leaves), without the icon, and its
+			// ⋯ offers no "Open in": the place's app is reached through the place.
 			await browser.click(`[data-coding-fold='${w.p3}']`);
 			await browser.wait(shows(`[data-coding-row='${below}']`));
 			assert.equal(
@@ -551,10 +570,11 @@ describe("a place opening with another app in the rail", { skip: BROWSER_SKIP },
 			await browser.back();
 			await browser.wait(`${HERE} === ${JSON.stringify(start)}`);
 			await browser.click(`[data-coding-row='${below}'] ~ [data-coding-more]`);
-			await browser.click("[data-coding-action='pi.coding.open-in']");
-			await browser.wait(`${HERE} === ${JSON.stringify(pathTo([w.pi, w.p3, below], `?app=${board}`))}`);
-			await browser.back();
-			await browser.wait(`${HERE} === ${JSON.stringify(start)}`);
+			await browser.wait(shows("[data-coding-action='pi.coding.rename']"));
+			assert.equal(
+				await browser.evaluate(`document.querySelector("[data-coding-action='pi.coding.open-in']") === null`),
+				true,
+			);
 			assert.deepEqual(browser.errors, []);
 			assert.deepEqual(w.page.server.errors, []);
 		} finally {

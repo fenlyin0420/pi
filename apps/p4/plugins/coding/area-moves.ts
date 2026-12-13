@@ -16,19 +16,11 @@
 // A side entry the address names that the registry doesn't have (its plugin went, a typo in a link) falls back to the
 // transcript in place; a stored view of such an entry stays stored but isn't shown, so it comes back with its plugin.
 
-import type { ConversationKey, ThingId } from "@earendil-works/p4/v1";
-import {
-	groupOf,
-	keepPanes,
-	type PaneId,
-	type PaneNode,
-	type SessionSide,
-	type SideOpenOptions,
-	type SidePartToken,
-	type StoredGrid,
-	useNarrowViewport,
-	type ViewRoute,
-} from "@earendil-works/p4/v1/web";
+import type { ThingId } from "@earendil-works/p4/v1";
+import type { ConversationKey } from "@earendil-works/p4/v1/harness";
+import { type SidePartToken, useNarrowViewport, type ViewRoute } from "@earendil-works/p4/v1/web";
+import { groupOf, keepPanes, type PaneId, type PaneNode, type StoredGrid } from "@earendil-works/p4/v1/web/layout";
+import type { SessionSide, SideOpenOptions, SidePlacement } from "@earendil-works/p4/v1/web/transcript";
 import { useEffect, useMemo, useRef } from "react";
 import { type CodingRoute, MAIN } from "./app-route.ts";
 import {
@@ -96,7 +88,7 @@ export function useAreaMoves(
 	const part = asked.kind === "view" && asked.view.kind === "part" ? asked.view.part : undefined;
 	const missing = part !== undefined && !entries.some((entry) => entry.part === part);
 	const focus: AreaFocus = missing ? TRANSCRIPT_FOCUS : asked;
-	const grid = withFocused(stored, focus);
+	const grid = withFocused(stored, focus, placementOf(entries, focus));
 	const focused = focus.kind === "transcript" ? TRANSCRIPT : paneOfView(focus.view);
 	useEffect(() => {
 		if (missing) route.replace(transcriptRoute(conversation));
@@ -220,7 +212,7 @@ function openIn(latest: { current: Latest }, asked: Asked, options: SideOpenOpti
 		return;
 	}
 	const focusedGroup = groupOf(grid.tree, focused)?.paneGroup;
-	const next = openView(grid, view, { focus: false, focusedGroup });
+	const next = openView(grid, view, { focus: false, focusedGroup, placement: entry?.placement });
 	latest.current.grid = next;
 	latest.current.setStored(next);
 }
@@ -248,6 +240,13 @@ function focusOfRoute(route: ViewRoute<CodingRoute>): AreaFocus {
 	if (value.kind === "side") return { kind: "view", view: { kind: "part", part: value.part, piece: inner } };
 	if (value.kind === "thing") return { kind: "view", view: { kind: "thing", thing: value.thing, piece: inner } };
 	return TRANSCRIPT_FOCUS;
+}
+
+/** Where `focus` opens the first time: its side entry's placement (none: the transcript, a thing, an unknown entry). */
+function placementOf(entries: readonly SidePart[], focus: AreaFocus): SidePlacement | undefined {
+	if (focus.kind === "transcript" || focus.view.kind !== "part") return undefined;
+	const { part } = focus.view;
+	return entries.find((entry) => entry.part === part)?.placement;
 }
 
 /** The app's route focusing the transcript of `conversation`'s area (`null`: the main one's). */
